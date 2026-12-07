@@ -1,0 +1,174 @@
+# Papyrus
+
+Papyrus is an Android PDF reader for studying papers on tablets and foldable phones.
+
+It watches folders on the device, identifies which PDFs look like papers, extracts
+titles/authors/keywords, remembers duplicate copies, and keeps reading state and
+tabs between launches.
+
+**Status:** milestone 1 is implemented: library, discovery, metadata enrichment,
+duplicate handling, viewer, tabs and state persistence. Text highlighting and
+reference links are next.
+
+![Library](docs/screenshots/library.png)
+![Reader](docs/screenshots/reader.png)
+
+## Features
+
+- **Automatic discovery** of PDFs in configurable folders. Defaults are
+  `Download`, `Download/Telegram` and `Documents`; subfolders are recursive.
+- **Paper identification** using content and layout, not folder names:
+  arXiv/DOI identifiers, abstracts, index terms, reference sections, LaTeX
+  producers, title/author layout, page count and non-paper signals such as
+  book length, ISBNs, tables of contents and tickets/forms.
+- **Local metadata extraction** with MuPDF; optional Tesseract OCR for scanned
+  first pages.
+- **Online metadata enrichment** from arXiv, Crossref and OpenAlex. Results are
+  cached in Room and survive launches. Online enrichment can be disabled.
+- **Duplicate copies** are detected by a normalized text fingerprint (so
+  highlighted copies still match). The user chooses a copy once; the choice is
+  remembered and can be changed from the paper menu.
+- **Library** with full-width multiline titles, thumbnail (first page by
+  default), colored keyword chips, gray authors, search, and recent-access /
+  new-discovery ordering.
+- **Reader** with continuous pages, pinch zoom, two-finger pan, fit-width mode
+  (no horizontal scrolling when fitted), page indicator and saved scroll/zoom
+  state.
+- **Tabs** with a pinned library tab. Open tabs and the active tab are restored
+  after a restart.
+- **Discovery report** with every scan decision, score and reason codes, plus a
+  force-add action and JSON export.
+- **Logging** for USB debugging: `adb logcat -s PapyrusDiscovery:D PapyrusMetadata:D`.
+
+## Requirements
+
+- Android 12 (API 31) or newer.
+- "All files access" permission. Papyrus is designed for sideloaded /
+  open-source distribution; `MANAGE_EXTERNAL_STORAGE` is not Play Store
+  compatible.
+
+## Building
+
+```bash
+./gradlew assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Requirements for building: JDK 17+, Android SDK platform 36, build-tools 36,
+Gradle wrapper 8.14.3. The MuPDF native library is included prebuilt in
+`app/libs/fitz-1.28.5.aar` for `arm64-v8a` and `x86_64`.
+
+Run unit tests:
+
+```bash
+./gradlew testDebugUnitTest
+```
+
+## Trying the test corpus
+
+Push the sample PDFs to a watched folder:
+
+```bash
+adb shell mkdir -p /sdcard/Download/PapyrusTest
+adb push pdf/papers /sdcard/Download/PapyrusTest/papers
+adb push pdf/others /sdcard/Download/PapyrusTest/others
+adb shell appops set io.github.raccoon00.papyrus MANAGE_EXTERNAL_STORAGE allow
+```
+
+Launch Papyrus and keep the library tab open. The first scan takes a few seconds;
+metadata enrichment then runs in the background and is visible above the list.
+`pdf/` is intentionally git-ignored (large/copyrighted test files).
+
+### Actual result on the sample corpus
+
+21 PDFs scanned; 7 paper files collapsed into **5 unique papers and 2 duplicate
+pairs**; 14 documents rejected; 0 errors.
+
+| Paper | Files | Metadata |
+|---|---|---|
+| Robust, scalable and fast bootstrap method for analyzing large scale data | `1504.02382v2.pdf` | arXiv + Crossref + OpenAlex |
+| Estimation of KL Divergence: Optimal Minimax Rate | `1607.02653.pdf` | arXiv + Crossref + OpenAlex |
+| Dynamic Chunking for End-to-End Hierarchical Sequence Modeling | `2507.07955v2.pdf`, `_highlighted` | arXiv + OpenAlex |
+| Tracing the Thought of a Grandmaster-level Chess-Playing Transformer | `2604.10158v1.pdf` | arXiv + OpenAlex |
+| Multi-View Risk Classification for Customer Due Diligence | `kdf2020_paper_19.pdf`, `_highlighted` | local only (not indexed by the online sources) |
+
+The two highlighted copies have identical text for fingerprinting; the
+`kdf..._highlighted.pdf` copy has no embedded title/author metadata, so metadata
+is merged from the plain copy. Both duplicate pairs were detected correctly.
+
+Rejected files were the books (PySpark, Big Data Analytics, Learning Go,
+Effective Haskell, Chess, Grokaem security, Modern Tiger), the Compose guide,
+lecture plan, exam problem set, handwritten notes, boarding pass, cinema ticket
+and VKR act. The closest call was the LaTeX exam problem set
+(`Типовые_задачи...`), rejected for having no abstract/references plus a
+problem-set signal. Its full reason list is visible in the discovery report:
+
+```
++latex_source +title_author_block +paper_length
+-no_scholarly_signals -problem_set_or_lecture_notes
+```
+
+The complete per-file report can be exported from **Settings → Discovery report**
+(the share icon writes a JSON file with decisions, reasons, extracted metadata
+and logs). It can also be pulled over ADB:
+
+```bash
+adb shell run-as io.github.raccoon00.papyrus ls files/reports
+adb shell run-as io.github.raccoon00.papyrus cat files/reports/<name>.json > report.json
+```
+
+## How discovery works
+
+1. **Scan** walks the configured folders and skips unchanged files using
+   path + size + modification time.
+2. **Analysis** (MuPDF) reads metadata, page geometry, first-page text and
+   last-page text. If the first page has no text layer, page 1 is rendered and
+   OCRed with Tesseract.
+3. **Classification** scores scholarly signals (arXiv/DOI, abstract, index
+   terms, references, LaTeX producer, title/author block, paper-length) and
+   penalizes book/form/guide signals. Decisions and reason codes are persisted.
+4. **Fingerprinting** hashes normalized text from the first pages plus page
+   count. Matching fingerprints become copies of one paper.
+5. **Enrichment** runs in WorkManager only for newly added papers. arXiv,
+   Crossref and OpenAlex responses are merged and cached; failures retry with
+   backoff. No metadata request is repeated just because the browser opens.
+6. **Manual override**: rejected/uncertain files remain in the discovery report
+   and can be added with **Add anyway**. This is logged as `forced_by_user`
+   with the original score and reasons.
+
+Folder names are never used by the classifier. Filenames are only a weak
+fallback signal (for example an arXiv ID in a filename).
+
+## Project layout
+
+```
+app/src/main/java/io/github/raccoon00/papyrus/
+  core/       room database, settings, DI, utilities
+  data/       repositories, thumbnails, discovery logging, report export
+  discovery/  scanner, PDF analysis, classifier, title/keyword parsing
+  metadata/   arXiv/Crossref/OpenAlex clients, WorkManager enrichment
+  library/    library, settings and discovery-report UI/viewmodels
+  viewer/     MuPDF reader and saved view state
+  tabs/       tab strip
+  ui/         root scaffold and theme
+```
+
+## Known limitations / next milestone
+
+- Yellow text highlighting that modifies the original PDF.
+- Reference pop-ups and reference links (local open, web-search fallback).
+- Automatic move/rename into a managed paper directory and zip/share.
+- Online metadata matching is intentionally conservative; papers not indexed by
+  Crossref/OpenAlex stay local-only.
+- All-files access is required; a SAF-folder mode could be added later.
+- The debug APK includes both x86_64 and arm64 native libraries and is ~110 MB;
+  release packaging should use per-ABI APKs or an app bundle.
+
+## Licenses
+
+- Papyrus: **AGPL-3.0**.
+- MuPDF 1.28.5: **AGPL-3.0** (see [LICENSE](LICENSE) and
+  `app/libs/fitz-1.28.5.aar`). The AAR was built from the official MuPDF 1.28.5
+  source with the Android NDK for `arm64-v8a` and `x86_64`.
+- Tesseract4Android: Apache-2.0; Tesseract/Leptonica licenses apply.
+- `eng.traineddata` from tessdata_fast.

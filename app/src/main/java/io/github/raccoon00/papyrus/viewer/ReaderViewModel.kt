@@ -1,0 +1,156 @@
+package io.github.raccoon00.papyrus.viewer
+
+import android.graphics.Bitmap
+import android.util.LruCache
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import io.github.raccoon00.papyrus.data.PaperRepository
+import io.github.raccoon00.papyrus.pdf.MuPdfDocument
+import java.io.File
+import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+sealed interface ReaderUiState {
+    data object Idle : ReaderUiState
+    data object Loading : ReaderUiState
+    data class Ready(
+        val copyId: Long,
+        val paperId: Long,
+        val title: String,
+        val copyName: String,
+        val pageCount: Int,
+        val pageAspectRatios: List<Float>,
+        val initialPage: Int,
+        val initialOffset: Int,
+        val initialZoom: Float,
+        val initialPanX: Int,
+    ) : ReaderUiState
+    data class Error(val copyId: Long?, val message: String) : ReaderUiState
+}
+
+@HiltViewModel
+class ReaderViewModel @Inject constructor(
+    private val repository: PaperRepository,
+) : ViewModel() {
+    private val _state = MutableStateFlow<ReaderUiState>(ReaderUiState.Idle)
+    val state: StateFlow<ReaderUiState> = _state.asStateFlow()
+
+    private var document: MuPdfDocument? = null
+    private var currentCopyId: Long? = null
+    private var openJob: Job? = null
+    private val cache = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
+    fun open(copyId: Long?) {
+        if (copyId == null) {
+            closeDocument()
+            _state.value = ReaderUiState.Idle
+            return
+        }
+        if (copyId == currentCopyId && document != null && _state.value is ReaderUiState.Ready) return
+        openJob?.cancel()
+        openJob = viewModelScope.launch {
+            closeDocument()
+            currentCopyId = copyId
+            _state.value = ReaderUiState.Loading
+            try {
+                val pair = repository.getPaperForCopy(copyId)
+                    ?: return@launch fail(copyId, "This document is no longer in the library")
+                val (paper, copy) = pair
+                val file = File(copy.uri)
+                if (!file.isFile) return@launch fail(copyId, "The PDF file cannot be found: ${copy.displayName}")
+                val opened = withContext(Dispatchers.IO) { MuPdfDocument.open(copy.uri) }
+                document = opened
+                val storedRatios = if (copy.pageWidths.size == copy.pageCount &&
+                    copy.pageHeights.size == copy.pageCount
+                ) {
+                    copy.pageWidths.indices.map { index ->
+                        val width = copy.pageWidths[index]
+                        val height = copy.pageHeights[index]
+                        if (width > 0f) height / width else 1.294f
+                    }
+                } else {
+                    emptyList()
+                }
+                val fallback = if (copy.pageWidths.isNotEmpty() && copy.pageWidths[0] > 0f) {
+                    copy.pageHeights[0] / copy.pageWidths[0]
+                } else {
+                    1.294f
+                }
+                val ratios = if (storedRatios.size == opened.pageCount) {
+                    storedRatios
+                } else {
+                    List(opened.pageCount) { index -> storedRatios.getOrNull(index) ?: fallback }
+                }
+                val view = repository.getViewState(copyId)
+                _state.value = ReaderUiState.Ready(
+                    copyId = copyId,
+                    paperId = paper.id,
+                    title = paper.title,
+                    copyName = copy.displayName,
+                    pageCount = opened.pageCount,
+                    pageAspectRatios = ratios,
+                    initialPage = (view?.pageIndex ?: 0).coerceIn(0, (opened.pageCount - 1).coerceAtLeast(0)),
+                    initialOffset = view?.pageOffset ?: 0,
+                    initialZoom = (view?.zoom ?: 1f).coerceIn(1f, 6f),
+                    initialPanX = view?.panX ?: 0,
+                )
+            } catch (t: Throwable) {
+                closeDocument()
+                fail(copyId, t.message ?: "Could not open this PDF")
+            }
+        }
+    }
+
+    suspend fun renderPage(index: Int, targetWidth: Int): Bitmap? {
+        val doc = document ?: return null
+        val widthBucket = (targetWidth / 64).coerceAtLeast(1)
+        val key = "$index:$widthBucket"
+        cache.get(key)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                doc.renderPage(index, widthBucket * 64)
+            }.onSuccess { cache.put(key, it) }.getOrNull()
+        }
+    }
+
+    suspend fun saveView(copyId: Long, page: Int, offset: Int, zoom: Float, panX: Int) {
+        repository.saveViewState(copyId, page, offset, zoom, panX)
+    }
+
+    fun saveViewNow(copyId: Long, page: Int, offset: Int, zoom: Float, panX: Int) {
+        viewModelScope.launch {
+            repository.saveViewState(copyId, page.coerceAtLeast(0), offset.coerceAtLeast(0), zoom, panX)
+        }
+    }
+
+    fun retry(copyId: Long) {
+        currentCopyId = null
+        open(copyId)
+    }
+
+    fun closeDocument() {
+        document?.close()
+        document = null
+        currentCopyId = null
+        cache.evictAll()
+    }
+
+    override fun onCleared() {
+        closeDocument()
+        super.onCleared()
+    }
+
+    private fun fail(copyId: Long, message: String) {
+        document = null
+        _state.value = ReaderUiState.Error(copyId, message)
+    }
+}
