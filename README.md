@@ -45,14 +45,15 @@ citation links are implemented. Text selection and yellow highlighting are next.
   `[5]` are clickable too and open the same pop-up. A reference pop-up shows the
   raw citation, offers a local-paper match when available, and falls back to
   Google Scholar in the system browser. The paper being read is excluded from
-  local matches.
+  local matches. Citation clusters such as `[25, 26, 1, 23]` open a chooser for
+  the individual references.
 - **Discovery report** with every scan decision, score and reason codes, plus a
   force-add action and JSON export.
 - **Reader controls** start hidden, are revealed by tapping the center, and hide
   again on scroll. The zoom control is page-centered and the viewer handles
   foldable viewport changes by re-centering the page instead of keeping stale
   pixel offsets.
-- **Logging** for USB debugging: `adb logcat -s PapyrusDiscovery:D PapyrusMetadata:D PapyrusLinks:D PapyrusReferences:D PapyrusZoom:D`.
+- **Logging** for USB debugging: `adb logcat -s PapyrusDiscovery:D PapyrusMetadata:D PapyrusLinks:D PapyrusReferences:D PapyrusCitations:D PapyrusZoom:D`.
 
 ## Requirements
 
@@ -194,8 +195,8 @@ app/src/main/java/io/github/raccoon00/papyrus/
   matching is exact DOI/arXiv first, then a high-confidence title match; the
   UI labels title-only matches as "Possible local match". In-text citation
   linking currently handles numeric `[n]` markers.
-- Reference cache version 4 is wiped once on upgrade so older cached reference
-  identifiers are re-extracted with the fixed parser.
+- Reference cache version 5 is wiped once on upgrade so cached references are
+  re-extracted with explicit citation labels and the fixed identifier parser.
 - All-files access is required; a SAF-folder mode could be added later.
 - The debug APK includes both x86_64 and arm64 native libraries and is ~110 MB;
   release packaging should use per-ABI APKs or an app bundle.

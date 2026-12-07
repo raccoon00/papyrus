@@ -192,6 +192,7 @@ data class PaperReferenceEntity(
     val paperId: Long,
     val copyId: Long,
     val orderIndex: Int,
+    val citationNumber: Int? = null,
     val rawText: String,
     val pageIndex: Int,
     val rectsJson: String = "[]",

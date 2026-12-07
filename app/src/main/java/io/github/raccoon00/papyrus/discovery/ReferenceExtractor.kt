@@ -14,6 +14,7 @@ import kotlinx.coroutines.withContext
 
 data class ExtractedReference(
     val orderIndex: Int,
+    val citationNumber: Int? = null,
     val rawText: String,
     val pageIndex: Int,
     val rects: List<ReferenceRect>,
@@ -49,6 +50,11 @@ class ReferenceExtractor @Inject constructor() {
                 Log.d(TAG, "No reference heading in ${file.name}")
                 return@withContext emptyList()
             }
+            val numberedStyle = (startPage until pageCount).any { pageIndex ->
+                document.pageLines(pageIndex).any { line ->
+                    Regex("""^\s*\[\d+]""").containsMatchIn(line.text)
+                }
+            }
 
             val entries = ArrayList<ExtractedReference>()
             var currentText = StringBuilder()
@@ -73,8 +79,13 @@ class ReferenceExtractor @Inject constructor() {
                     .substringBefore(".")
                     .trim()
                     .takeIf { it.length in 8..240 }
+                val citationNumber = Regex("""^\s*\[(\d+)]""")
+                    .find(raw)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    ?: Regex("""^\s*(\d+)\.\s""")
+                        .find(raw)?.groupValues?.getOrNull(1)?.toIntOrNull()
                 entries += ExtractedReference(
                     orderIndex = order++,
+                    citationNumber = citationNumber,
                     rawText = raw.take(1600),
                     pageIndex = currentPage,
                     rects = currentRects.distinct(),
@@ -94,6 +105,12 @@ class ReferenceExtractor @Inject constructor() {
                 if (pageIndex == startPage && headingLineIndex >= 0) {
                     lines = lines.drop(headingLineIndex + 1)
                 }
+                if (pageIndex > startPage && entries.isNotEmpty()) {
+                    val firstText = lines.firstOrNull { it.text.isNotBlank() }?.text?.trim().orEmpty()
+                    if (Regex("""^[A-Z]\s+[A-Z][a-z]""").containsMatchIn(firstText)) {
+                        break
+                    }
+                }
                 lines = lines
                     .filter { it.text.isNotBlank() }
                     .filterNot { it.text.trim().matches(Regex("""^[\d\s.ivxIVX]+$""")) }
@@ -111,7 +128,7 @@ class ReferenceExtractor @Inject constructor() {
                     for (line in sorted) {
                         val text = line.text.collapseWhitespace()
                         if (text.isBlank()) continue
-                        if (isEntryStart(text)) {
+                        if (isEntryStart(text, numberedStyle)) {
                             flush()
                             currentPage = pageIndex
                             currentText = StringBuilder(text)
@@ -158,10 +175,14 @@ class ReferenceExtractor @Inject constructor() {
             normalized.startsWith("СПИСОКЛИТЕРАТУРЫ")
     }
 
-    private fun isEntryStart(text: String): Boolean =
-        Regex(
-            """^\s*(\[\d+\]|\d+\.)\s*|^\s*[A-Z][A-Za-z'’\-]+,\s+([A-Z]\.|[A-Z][a-z]{2,})""",
+    private fun isEntryStart(text: String, numberedStyle: Boolean): Boolean {
+        if (Regex("""^\s*\[\d+]""").containsMatchIn(text)) return true
+        if (Regex("""^\s*\d{1,3}\.\s+""").containsMatchIn(text)) return true
+        if (numberedStyle) return false
+        return Regex(
+            """^\s*[A-Z][A-Za-z'’\-]+,\s+([A-Z]\.|[A-Z][a-z]{2,})""",
         ).containsMatchIn(text)
+    }
 
     companion object {
         private const val TAG = "PapyrusReferences"

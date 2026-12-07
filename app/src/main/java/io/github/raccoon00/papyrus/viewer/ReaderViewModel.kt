@@ -23,6 +23,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+data class CitationGroup(
+    val numbers: List<Int>,
+    val rects: List<PdfNormalizedRect>,
+)
+
 sealed interface ReaderUiState {
     data object Idle : ReaderUiState
     data object Loading : ReaderUiState
@@ -56,7 +61,7 @@ class ReaderViewModel @Inject constructor(
     private var currentCopyId: Long? = null
     private var openJob: Job? = null
     private val pageLinkCache = mutableMapOf<Int, List<PdfPageLink>>()
-    private val citationCache = mutableMapOf<String, Map<Int, List<PdfNormalizedRect>>>()
+    private val citationCache = mutableMapOf<String, List<CitationGroup>>()
     private val cache = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
@@ -150,25 +155,53 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
-    suspend fun citationRects(
+    suspend fun citationGroups(
         pageIndex: Int,
-        referenceCount: Int,
-    ): Map<Int, List<PdfNormalizedRect>> {
-        val key = "$pageIndex:$referenceCount"
+        references: List<PaperReferenceEntity>,
+    ): List<CitationGroup> {
+        val knownNumbers = references.mapNotNull { it.citationNumber }.toSet()
+        if (knownNumbers.isEmpty()) return emptyList()
+        val key = "$pageIndex:${references.hashCode()}"
         citationCache[key]?.let { return it }
-        val doc = document ?: return emptyMap()
+        val doc = document ?: return emptyList()
         return withContext(Dispatchers.IO) {
             runCatching {
                 val text = doc.pageText(pageIndex)
-                val present = Regex("""\[(\d{1,3})]""")
-                    .findAll(text)
-                    .mapNotNull { it.groupValues[1].toIntOrNull() }
-                    .filter { it in 1..referenceCount }
-                    .toSet()
-                present.associateWith { number -> doc.searchPage(pageIndex, "[$number]") }
-                    .filterValues { it.isNotEmpty() }
-            }.getOrDefault(emptyMap())
-        }.also { citationCache[key] = it }
+                val markerRegex = Regex("""\[([0-9][0-9,\s\-–]*)]""")
+                val groups = ArrayList<CitationGroup>()
+                markerRegex.findAll(text).forEach { match ->
+                    val numbers = Regex("""\d+""")
+                        .findAll(match.groupValues[1])
+                        .mapNotNull { it.value.toIntOrNull() }
+                        .filter { it in knownNumbers }
+                        .distinct()
+                        .toList()
+                    if (numbers.isEmpty()) return@forEach
+                    val marker = match.value
+                    val candidates = LinkedHashSet<String>()
+                    candidates += marker.replace(Regex("""\s+"""), " ")
+                    candidates += marker.replace(Regex("""\s+"""), "")
+                    marker.lineSequence()
+                        .map { it.trim() }
+                        .filter { it.length > 1 }
+                        .forEach { candidates += it }
+                    val rects = candidates
+                        .flatMap { candidate -> doc.searchPage(pageIndex, candidate) }
+                        .distinct()
+                    if (rects.isNotEmpty()) {
+                        groups += CitationGroup(numbers, rects)
+                    }
+                }
+                groups.distinctBy { it.numbers to it.rects.firstOrNull() }
+            }.getOrDefault(emptyList())
+        }.also {
+            citationCache[key] = it
+            Log.d(
+                "PapyrusCitations",
+                "page=$pageIndex refs=${references.size} groups=${it.size} " +
+                    "details=${it.map { group -> group.numbers }}",
+            )
+        }
     }
 
     suspend fun findLocalMatch(

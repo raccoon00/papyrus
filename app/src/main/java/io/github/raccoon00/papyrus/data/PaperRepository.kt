@@ -346,6 +346,7 @@ class PaperRepository @Inject constructor(
                     paperId = paperId,
                     copyId = copyId,
                     orderIndex = reference.orderIndex,
+                    citationNumber = reference.citationNumber,
                     rawText = reference.rawText,
                     pageIndex = reference.pageIndex,
                     rectsJson = ReferenceRects.encode(reference.rects),

@@ -16,7 +16,7 @@ import androidx.room.TypeConverters
         CopyViewStateEntity::class,
         PaperReferenceEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -30,6 +30,13 @@ abstract class PapyrusDatabase : RoomDatabase() {
     abstract fun referenceDao(): ReferenceDao
 
     companion object {
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE paper_references ADD COLUMN citationNumber INTEGER")
+                db.execSQL("DELETE FROM paper_references")
+            }
+        }
+
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // References are derived data; wipe cached rows so improved

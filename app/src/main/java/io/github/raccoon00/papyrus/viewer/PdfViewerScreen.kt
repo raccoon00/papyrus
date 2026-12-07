@@ -195,6 +195,7 @@ private fun PdfReaderContent(
 ) {
     val context = LocalContext.current
     var selectedReference by remember { mutableStateOf<PaperReferenceEntity?>(null) }
+    var selectedCitationGroup by remember { mutableStateOf<CitationGroup?>(null) }
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = state.initialPage,
         initialFirstVisibleItemScrollOffset = state.initialOffset,
@@ -543,6 +544,7 @@ private fun PdfReaderContent(
                             references = references,
                             onOpenUri = ::openUri,
                             onReferenceClick = { selectedReference = it },
+                            onCitationClick = { selectedCitationGroup = it },
                         )
                     }
                 }
@@ -638,6 +640,18 @@ private fun PdfReaderContent(
         }
     }
 
+    selectedCitationGroup?.let { group ->
+        CitationGroupDialog(
+            group = group,
+            references = references,
+            onDismiss = { selectedCitationGroup = null },
+            onSelect = { reference ->
+                selectedCitationGroup = null
+                selectedReference = reference
+            },
+        )
+    }
+
     selectedReference?.let { reference ->
         ReferenceDialog(
             reference = reference,
@@ -665,10 +679,11 @@ private fun PdfPage(
     references: List<PaperReferenceEntity>,
     onOpenUri: (String) -> Unit,
     onReferenceClick: (PaperReferenceEntity) -> Unit,
+    onCitationClick: (CitationGroup) -> Unit,
 ) {
     var bitmap by remember(index, renderWidthPx) { mutableStateOf<ImageBitmap?>(null) }
     var links by remember(index) { mutableStateOf<List<PdfPageLink>>(emptyList()) }
-    var citationRects by remember(index) { mutableStateOf<Map<Int, List<PdfNormalizedRect>>>(emptyMap()) }
+    var citationGroups by remember(index) { mutableStateOf<List<CitationGroup>>(emptyList()) }
     val referencePages = remember(references) { references.map { it.pageIndex }.toSet() }
     LaunchedEffect(index, renderWidthPx) {
         val rendered = viewModel.renderPage(index, renderWidthPx)
@@ -678,10 +693,10 @@ private fun PdfPage(
         links = viewModel.pageLinks(index)
     }
     LaunchedEffect(index, references) {
-        citationRects = if (index in referencePages || references.isEmpty()) {
-            emptyMap()
+        citationGroups = if (index in referencePages || references.isEmpty()) {
+            emptyList()
         } else {
-            viewModel.citationRects(index, references.size)
+            viewModel.citationGroups(index, references)
         }
     }
     val height = displayWidth * aspectRatio.coerceIn(0.3f, 4f)
@@ -726,9 +741,12 @@ private fun PdfPage(
             )
         }
 
-        citationRects.forEach { (number, rects) ->
-            val reference = references.firstOrNull { it.orderIndex + 1 == number } ?: return@forEach
-            rects.forEach { rect ->
+        citationGroups.forEach { group ->
+            val targets = group.numbers.mapNotNull { number ->
+                references.firstOrNull { it.citationNumber == number }
+            }
+            if (targets.isEmpty()) return@forEach
+            group.rects.forEach { rect ->
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -737,8 +755,16 @@ private fun PdfPage(
                             width = (displayWidth * (rect.x1 - rect.x0)).coerceAtLeast(1.dp),
                             height = (height * (rect.y1 - rect.y0)).coerceAtLeast(1.dp),
                         )
-                        .semantics { contentDescription = "Citation [$number]" }
-                        .clickable { onReferenceClick(reference) },
+                        .semantics {
+                            contentDescription = "Citation ${group.numbers.joinToString(",") { "[$it]" }}"
+                        }
+                        .clickable {
+                            if (targets.size == 1) {
+                                onReferenceClick(targets.first())
+                            } else {
+                                onCitationClick(group)
+                            }
+                        },
                 )
             }
         }
@@ -759,6 +785,42 @@ private fun PdfPage(
             }
         }
     }
+}
+
+@Composable
+private fun CitationGroupDialog(
+    group: CitationGroup,
+    references: List<PaperReferenceEntity>,
+    onDismiss: () -> Unit,
+    onSelect: (PaperReferenceEntity) -> Unit,
+) {
+    val choices = group.numbers.mapNotNull { number ->
+        references.firstOrNull { it.citationNumber == number }
+    }.distinctBy { it.id }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Citations") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                choices.forEach { reference ->
+                    TextButton(
+                        onClick = { onSelect(reference) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "[${reference.citationNumber}] ${reference.rawText}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
 }
 
 @Composable
