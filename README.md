@@ -31,11 +31,13 @@ reference links are next.
 - **Library** with full-width multiline titles, thumbnail (first page by
   default), colored keyword chips, gray authors, search, and recent-access /
   new-discovery ordering.
-- **Reader** with continuous pages, pinch zoom, two-finger pan, fit-width mode
-  (no horizontal scrolling when fitted), page indicator and saved scroll/zoom
-  state.
-- **Tabs** with a pinned library tab. Open tabs and the active tab are restored
-  after a restart.
+- **Reader** with continuous pages, pinch zoom centered on the gesture,
+  fit-width mode (no horizontal scrolling when fitted), saved scroll/zoom
+  state, and transient controls: the tab strip and bottom controls are hidden
+  on open, revealed by tapping the center of the page, and hidden again when
+  scrolling. The controls include a page slider for quick navigation.
+- **Tabs** with a pinned library tab. Open tabs are restored after a restart,
+  but the app always starts on the library tab.
 - **Discovery report** with every scan decision, score and reason codes, plus a
   force-add action and JSON export.
 - **Logging** for USB debugging: `adb logcat -s PapyrusDiscovery:D PapyrusMetadata:D`.
@@ -75,14 +77,15 @@ adb push pdf/others /sdcard/Download/PapyrusTest/others
 adb shell appops set io.github.raccoon00.papyrus MANAGE_EXTERNAL_STORAGE allow
 ```
 
-Launch Papyrus and keep the library tab open. The first scan takes a few seconds;
-metadata enrichment then runs in the background and is visible above the list.
+Launch Papyrus. The automatic scan runs once per app launch; metadata enrichment
+then runs in the background and is visible above the list. Use the toolbar
+refresh button or Settings → "Rescan all files" for later scans.
 `pdf/` is intentionally git-ignored (large/copyrighted test files).
 
 ### Actual result on the sample corpus
 
-21 PDFs scanned; 7 paper files collapsed into **5 unique papers and 2 duplicate
-pairs**; 14 documents rejected; 0 errors.
+24 PDFs scanned; 8 paper files collapsed into **6 unique papers and 2 duplicate
+pairs**; 16 documents rejected; 0 errors.
 
 | Paper | Files | Metadata |
 |---|---|---|
@@ -91,6 +94,7 @@ pairs**; 14 documents rejected; 0 errors.
 | Dynamic Chunking for End-to-End Hierarchical Sequence Modeling | `2507.07955v2.pdf`, `_highlighted` | arXiv + OpenAlex |
 | Tracing the Thought of a Grandmaster-level Chess-Playing Transformer | `2604.10158v1.pdf` | arXiv + OpenAlex |
 | Multi-View Risk Classification for Customer Due Diligence | `kdf2020_paper_19.pdf`, `_highlighted` | local only (not indexed by the online sources) |
+| Searching for the Right Sample Size | `amaratunga1999.pdf` | DOI + Crossref + OpenAlex |
 
 The two highlighted copies have identical text for fingerprinting; the
 `kdf..._highlighted.pdf` copy has no embedded title/author metadata, so metadata
@@ -98,8 +102,10 @@ is merged from the plain copy. Both duplicate pairs were detected correctly.
 
 Rejected files were the books (PySpark, Big Data Analytics, Learning Go,
 Effective Haskell, Chess, Grokaem security, Modern Tiger), the Compose guide,
-lecture plan, exam problem set, handwritten notes, boarding pass, cinema ticket
-and VKR act. The closest call was the LaTeX exam problem set
+lecture plan, exam problem set, handwritten notes, boarding pass, cinema ticket,
+VKR act, the ESP32 datasheet, and an organizational-meeting PowerPoint deck.
+The ESP32 datasheet is rejected for technical-documentation signals; the slide
+deck for presentation signals. The closest call was the LaTeX exam problem set
 (`Типовые_задачи...`), rejected for having no abstract/references plus a
 problem-set signal. Its full reason list is visible in the discovery report:
 
@@ -125,8 +131,10 @@ adb shell run-as io.github.raccoon00.papyrus cat files/reports/<name>.json > rep
    last-page text. If the first page has no text layer, page 1 is rendered and
    OCRed with Tesseract.
 3. **Classification** scores scholarly signals (arXiv/DOI, abstract, index
-   terms, references, LaTeX producer, title/author block, paper-length) and
-   penalizes book/form/guide signals. Decisions and reason codes are persisted.
+   terms, standalone reference headings or numbered citation blocks, LaTeX
+   producer, title/author block, paper-length) and penalizes book/form/guide,
+   technical-documentation and slide-deck signals. Decisions and reason codes
+   are persisted.
 4. **Fingerprinting** hashes normalized text from the first pages plus page
    count. Matching fingerprints become copies of one paper.
 5. **Enrichment** runs in WorkManager only for newly added papers. arXiv,
@@ -159,7 +167,9 @@ app/src/main/java/io/github/raccoon00/papyrus/
 - Reference pop-ups and reference links (local open, web-search fallback).
 - Automatic move/rename into a managed paper directory and zip/share.
 - Online metadata matching is intentionally conservative; papers not indexed by
-  Crossref/OpenAlex stay local-only.
+  Crossref/OpenAlex stay local-only. Identifier-backed titles (DOI/arXiv) are
+  trusted over a weak local title, which fixes download-cover pages that show
+  the journal name instead of the article title.
 - All-files access is required; a SAF-folder mode could be added later.
 - The debug APK includes both x86_64 and arm64 native libraries and is ~110 MB;
   release packaging should use per-ABI APKs or an app bundle.

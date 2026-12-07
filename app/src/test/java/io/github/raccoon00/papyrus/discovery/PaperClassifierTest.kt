@@ -93,6 +93,74 @@ class PaperClassifierTest {
         assertThat(result.decision).isEqualTo(Decision.NOT_PAPER)
     }
 
+
+    @Test
+    fun datasheetIsRejected() {
+        val result = classifier.classify(
+            analysis(
+                pageCount = 87,
+                firstPage = "ESP32-S3 Series\nDatasheet Version 2.2\n2.4 GHz Wi-Fi (IEEE 802.11b/g/n)",
+                tail = "Disclaimer\nInformation including URL references is subject to change.",
+                producer = "xdvipdfmx (20240407)",
+            ),
+            "esp32-s3_datasheet_en.pdf",
+        )
+        assertThat(result.decision).isEqualTo(Decision.NOT_PAPER)
+        assertThat(result.reasons).contains("-technical_documentation")
+        assertThat(result.reasons).doesNotContain("+references")
+    }
+
+    @Test
+    fun powerpointDeckIsRejected() {
+        val result = classifier.classify(
+            PdfAnalysis(
+                pageCount = 26,
+                pageWidth = 960f,
+                pageHeight = 540f,
+                pageWidths = List(26) { 960f },
+                pageHeights = List(26) { 540f },
+                metadataTitle = "Анализ данных в биологии и медицине",
+                metadataAuthors = listOf("Кутьков Юрий Юрьевич"),
+                metadataKeywords = emptyList(),
+                metadataSubject = null,
+                metadataCreator = "Microsoft PowerPoint 2016",
+                metadataProducer = "Microsoft PowerPoint 2016",
+                firstPageText = "",
+                firstThreePagesText = "",
+                tailText = "References\n[1] A slide",
+                lines = emptyList(),
+                title = "Анализ данных в биологии и медицине",
+                authors = listOf("Кутьков Юрий Юрьевич"),
+                keywords = emptyList(),
+                abstractText = null,
+                doi = null,
+                arxivId = null,
+                fingerprint = "fp",
+                ocrUsed = false,
+                hasTextLayer = false,
+                fileSize = 1,
+                lastModified = 1,
+            ),
+            "Орг.собрание ФТиАД 2026.pdf",
+        )
+        assertThat(result.decision).isEqualTo(Decision.NOT_PAPER)
+        assertThat(result.reasons).contains("-presentation_or_slides")
+    }
+
+    @Test
+    fun spacedReferencesHeadingIsRecognized() {
+        val result = classifier.classify(
+            analysis(
+                pageCount = 8,
+                firstPage = "A paper\nAlice Author\nAbstract—something",
+                tail = "R EFERENCES\n[1] A. Author",
+                arxivId = "1504.02382",
+            ),
+            "paper.pdf",
+        )
+        assertThat(result.reasons).contains("+references")
+    }
+
     private fun analysis(
         pageCount: Int,
         firstPage: String,

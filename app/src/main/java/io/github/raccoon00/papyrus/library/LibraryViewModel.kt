@@ -48,7 +48,7 @@ class LibraryViewModel @Inject constructor(
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events = _events.asSharedFlow()
     private var scanJob: Job? = null
-    private var lastAutoScanAt = 0L
+    private var launchScanStarted = false
 
     val state: StateFlow<LibraryUiState> = combine(
         repository.library,
@@ -83,13 +83,20 @@ class LibraryViewModel @Inject constructor(
         accessState.value = access.hasAccess()
     }
 
-    fun onLibraryVisible() {
+    fun onAppLaunched() {
         refreshPermission()
-        if (!accessState.value) return
-        val now = System.currentTimeMillis()
-        if (now - lastAutoScanAt < 2_500) return
-        lastAutoScanAt = now
-        scan(force = false)
+        if (accessState.value && !launchScanStarted) {
+            launchScanStarted = true
+            scan(force = false)
+        }
+    }
+
+    fun onPermissionMayHaveChanged() {
+        refreshPermission()
+        if (accessState.value && !launchScanStarted) {
+            launchScanStarted = true
+            scan(force = false)
+        }
     }
 
     fun permissionIntent(): Intent = access.requestIntent()

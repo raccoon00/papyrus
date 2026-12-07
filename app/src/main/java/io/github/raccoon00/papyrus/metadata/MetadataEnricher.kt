@@ -6,6 +6,7 @@ import io.github.raccoon00.papyrus.core.settings.SettingsRepository
 import io.github.raccoon00.papyrus.core.util.buildSearchText
 import io.github.raccoon00.papyrus.core.util.collapseWhitespace
 import io.github.raccoon00.papyrus.core.util.normalizedTitleKey
+import io.github.raccoon00.papyrus.metadata.MetadataTitleSelector
 import io.github.raccoon00.papyrus.core.util.normalizeAuthorName
 import io.github.raccoon00.papyrus.core.util.looksLikeBadTitle
 import io.github.raccoon00.papyrus.data.DiscoveryLogger
@@ -103,13 +104,23 @@ class MetadataEnricher @Inject constructor(
         }
 
         val ordered = sources.values.toList()
-        val candidateTitles = ordered.mapNotNull { it.title?.collapseWhitespace() }
-            .filter { it.isNotBlank() }
-        val currentKey = paper.title.normalizedTitleKey()
-        val title = candidateTitles.firstOrNull { candidate ->
-            paper.title.looksLikeBadTitle() ||
-                api.titleSimilarity(currentKey, candidate.normalizedTitleKey()) >= 0.5
-        } ?: paper.title
+        val sourceTitles = sources.mapNotNull { (source, metadata) ->
+            metadata.title?.collapseWhitespace()?.takeIf { it.isNotBlank() }?.let { source to it }
+        }.toMap()
+        val trustedSources = buildSet {
+            if (arxivId != null && sourceTitles.containsKey("arxiv")) add("arxiv")
+            if (doi != null && sourceTitles.containsKey("crossref")) add("crossref")
+        }
+        val title = if (paper.title.looksLikeBadTitle()) {
+            sourceTitles.values.firstOrNull() ?: paper.title
+        } else {
+            MetadataTitleSelector.select(
+                localTitle = paper.title,
+                sourceTitles = sourceTitles,
+                trustedSources = trustedSources,
+                similarity = api::titleSimilarity,
+            )
+        }
         val authors = ordered.flatMap { it.authors }
             .map { it.normalizeAuthorName() }
             .distinctBy { it.lowercase(Locale.ROOT) }

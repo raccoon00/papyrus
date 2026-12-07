@@ -287,7 +287,6 @@ class PaperRepository @Inject constructor(
                 ),
             )
         }
-        settings.setActiveTab(copyId)
         return copyId
     }
 
@@ -336,17 +335,8 @@ class PaperRepository @Inject constructor(
         )
     }
 
-    suspend fun setActiveTab(copyId: Long?) = settings.setActiveTab(copyId)
-
     suspend fun closeTab(copyId: Long) {
-        val tabs = tabDao.getAll()
-        val index = tabs.indexOfFirst { it.copyId == copyId }
-        val wasActive = settings.current().activeTabCopyId == copyId
         tabDao.delete(copyId)
-        if (wasActive) {
-            val next = tabs.getOrNull(index - 1) ?: tabs.getOrNull(index + 1)
-            settings.setActiveTab(next?.copyId)
-        }
     }
 
     suspend fun deleteCopyFromPaper(paperId: Long, copyId: Long) {
