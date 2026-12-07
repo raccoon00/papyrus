@@ -7,8 +7,8 @@ titles/authors/keywords, remembers duplicate copies, and keeps reading state and
 tabs between launches.
 
 **Status:** library, discovery, metadata enrichment, duplicate handling, viewer,
-tabs, immersive reader controls, PDF links and reference pop-ups are implemented.
-Text selection and yellow highlighting are next.
+tabs, immersive reader controls, PDF links, reference pop-ups and in-text
+citation links are implemented. Text selection and yellow highlighting are next.
 
 ![Library](docs/screenshots/library.png)
 ![Reader](docs/screenshots/reader.png)
@@ -41,12 +41,18 @@ Text selection and yellow highlighting are next.
   but the app always starts on the library tab.
 - **Links and references**: embedded PDF links open in the system browser;
   internal links scroll within the document. Reference sections are extracted
-  from the PDF and turned into tappable entries. A reference pop-up shows the
+  from the PDF and turned into tappable entries. In-text numeric citations like
+  `[5]` are clickable too and open the same pop-up. A reference pop-up shows the
   raw citation, offers a local-paper match when available, and falls back to
-  Google Scholar in the system browser.
+  Google Scholar in the system browser. The paper being read is excluded from
+  local matches.
 - **Discovery report** with every scan decision, score and reason codes, plus a
   force-add action and JSON export.
-- **Logging** for USB debugging: `adb logcat -s PapyrusDiscovery:D PapyrusMetadata:D PapyrusLinks:D PapyrusReferences:D`.
+- **Reader controls** start hidden, are revealed by tapping the center, and hide
+  again on scroll. The zoom control is page-centered and the viewer handles
+  foldable viewport changes by re-centering the page instead of keeping stale
+  pixel offsets.
+- **Logging** for USB debugging: `adb logcat -s PapyrusDiscovery:D PapyrusMetadata:D PapyrusLinks:D PapyrusReferences:D PapyrusZoom:D`.
 
 ## Requirements
 
@@ -186,7 +192,10 @@ app/src/main/java/io/github/raccoon00/papyrus/
 - Reference parsing supports numbered styles and common author-year styles; a
   very unusual citation layout may produce imprecise entry boundaries. Local
   matching is exact DOI/arXiv first, then a high-confidence title match; the
-  UI labels title-only matches as "Possible local match".
+  UI labels title-only matches as "Possible local match". In-text citation
+  linking currently handles numeric `[n]` markers.
+- Reference cache version 4 is wiped once on upgrade so older cached reference
+  identifiers are re-extracted with the fixed parser.
 - All-files access is required; a SAF-folder mode could be added later.
 - The debug APK includes both x86_64 and arm64 native libraries and is ~110 MB;
   release packaging should use per-ABI APKs or an app bundle.

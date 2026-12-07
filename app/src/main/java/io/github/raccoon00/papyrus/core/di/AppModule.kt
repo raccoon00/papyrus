@@ -27,7 +27,7 @@ object AppModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): PapyrusDatabase =
         Room.databaseBuilder(context, PapyrusDatabase::class.java, "papyrus.db")
-            .addMigrations(PapyrusDatabase.MIGRATION_2_3)
+            .addMigrations(PapyrusDatabase.MIGRATION_2_3, PapyrusDatabase.MIGRATION_3_4)
             .fallbackToDestructiveMigration()
             .build()
 

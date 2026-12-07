@@ -33,6 +33,13 @@ object MetadataParsers {
         return null
     }
 
+    fun extractArxivIdFromReference(text: String): String? {
+        arxivRegex.find(text)?.let { return it.groupValues[1] }
+        Regex("""(?i)arxiv\.org/(?:abs|pdf)/(\d{4}\.\d{4,5})""")
+            .find(text)?.let { return it.groupValues[1] }
+        return null
+    }
+
     fun extractDoi(text: String, metadata: List<String?> = emptyList()): String? {
         val haystacks = listOf(text) + metadata.filterNotNull()
         for (haystack in haystacks) {

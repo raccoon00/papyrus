@@ -10,6 +10,7 @@ import io.github.raccoon00.papyrus.core.db.PaperReferenceEntity
 import io.github.raccoon00.papyrus.data.LocalReferenceMatch
 import io.github.raccoon00.papyrus.data.PaperRepository
 import io.github.raccoon00.papyrus.discovery.ReferenceExtractor
+import io.github.raccoon00.papyrus.pdf.PdfNormalizedRect
 import io.github.raccoon00.papyrus.pdf.PdfPageLink
 import io.github.raccoon00.papyrus.pdf.MuPdfDocument
 import java.io.File
@@ -55,6 +56,7 @@ class ReaderViewModel @Inject constructor(
     private var currentCopyId: Long? = null
     private var openJob: Job? = null
     private val pageLinkCache = mutableMapOf<Int, List<PdfPageLink>>()
+    private val citationCache = mutableMapOf<String, Map<Int, List<PdfNormalizedRect>>>()
     private val cache = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
@@ -148,8 +150,32 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
-    suspend fun findLocalMatch(reference: PaperReferenceEntity): LocalReferenceMatch? =
-        withContext(Dispatchers.IO) { repository.findLocalMatch(reference) }
+    suspend fun citationRects(
+        pageIndex: Int,
+        referenceCount: Int,
+    ): Map<Int, List<PdfNormalizedRect>> {
+        val key = "$pageIndex:$referenceCount"
+        citationCache[key]?.let { return it }
+        val doc = document ?: return emptyMap()
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val text = doc.pageText(pageIndex)
+                val present = Regex("""\[(\d{1,3})]""")
+                    .findAll(text)
+                    .mapNotNull { it.groupValues[1].toIntOrNull() }
+                    .filter { it in 1..referenceCount }
+                    .toSet()
+                present.associateWith { number -> doc.searchPage(pageIndex, "[$number]") }
+                    .filterValues { it.isNotEmpty() }
+            }.getOrDefault(emptyMap())
+        }.also { citationCache[key] = it }
+    }
+
+    suspend fun findLocalMatch(
+        reference: PaperReferenceEntity,
+        excludePaperId: Long?,
+    ): LocalReferenceMatch? =
+        withContext(Dispatchers.IO) { repository.findLocalMatch(reference, excludePaperId) }
 
     suspend fun renderPage(index: Int, targetWidth: Int): Bitmap? {
         val doc = document ?: return null
@@ -184,6 +210,7 @@ class ReaderViewModel @Inject constructor(
         currentCopyId = null
         cache.evictAll()
         pageLinkCache.clear()
+        citationCache.clear()
         _references.value = emptyList()
     }
 

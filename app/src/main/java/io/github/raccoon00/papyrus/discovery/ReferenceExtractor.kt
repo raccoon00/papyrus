@@ -64,7 +64,7 @@ class ReferenceExtractor @Inject constructor() {
                     return
                 }
                 val identifiers = MetadataParsers.extractDoi(raw)
-                val arxiv = MetadataParsers.extractArxivId(raw, file.name)
+                val arxiv = MetadataParsers.extractArxivIdFromReference(raw)
                 val url = Regex("""https?://[^\s<>"']+""", RegexOption.IGNORE_CASE)
                     .find(raw)?.value?.trimEnd('.', ',', ')', ']', '}')
                 val year = Regex("""\b(19|20)\d{2}\b""").find(raw)?.value?.toIntOrNull()

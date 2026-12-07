@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import android.content.Intent
+import android.util.Log
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.Image
@@ -88,6 +89,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import io.github.raccoon00.papyrus.core.db.PaperReferenceEntity
 import io.github.raccoon00.papyrus.core.db.ReferenceRects
 import io.github.raccoon00.papyrus.data.LocalReferenceMatch
+import io.github.raccoon00.papyrus.pdf.PdfNormalizedRect
 import io.github.raccoon00.papyrus.pdf.PdfPageLink
 import java.util.Locale
 import kotlin.math.abs
@@ -206,6 +208,9 @@ private fun PdfReaderContent(
         mutableFloatStateOf((state.initialPage + 1).toFloat())
     }
     var suppressHideUntil by remember { mutableLongStateOf(0L) }
+    var lastViewportWidth by remember { mutableIntStateOf(0) }
+    var lastViewportHeight by remember { mutableIntStateOf(0) }
+    var lastBasePageWidthPx by remember { mutableFloatStateOf(0f) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentZoom = rememberUpdatedState(zoom)
     val currentPanX = rememberUpdatedState(panX)
@@ -349,6 +354,49 @@ private fun PdfReaderContent(
             if (zoom <= 1.01f) panX = 0
         }
 
+        LaunchedEffect(viewportWidthPx, viewportHeightPx) {
+            val firstLayout = lastViewportWidth == 0
+            val widthChanged = lastViewportWidth != 0 && lastViewportWidth != viewportWidthPx.toInt()
+            val heightChanged = lastViewportHeight != 0 && lastViewportHeight != viewportHeightPx.toInt()
+            Log.d(
+                "PapyrusZoom",
+                "event=layout first=$firstLayout viewport=${viewportWidthPx}x$viewportHeightPx " +
+                    "content=${with(density) { contentWidth.toPx() }} zoom=$zoom pan=$panX " +
+                    "page=${listState.firstVisibleItemIndex} offset=${listState.firstVisibleItemScrollOffset} " +
+                    "widthChanged=$widthChanged heightChanged=$heightChanged",
+            )
+            val newPageWidth = basePageWidthPx * zoom
+            if (firstLayout && zoom > 1.01f) {
+                // Saved view state stores pan in pixels from a previous viewport
+                // width. On a different fold/orientation that is meaningless;
+                // open a zoomed document centered instead of at a stale edge.
+                panX = maxPanForWidth(newPageWidth) / 2
+            } else if (widthChanged) {
+                val pageIndex = listState.firstVisibleItemIndex
+                val aspect = state.pageAspectRatios.getOrNull(pageIndex) ?: 1.294f
+                val oldPageHeight = lastBasePageWidthPx * zoom * aspect
+                val newPageHeight = newPageWidth * aspect
+                if (oldPageHeight > 0f) {
+                    val newOffset = (
+                        listState.firstVisibleItemScrollOffset *
+                            (newPageHeight / oldPageHeight)
+                        ).roundToInt()
+                    verticalTargets.value = VerticalTarget(pageIndex, newOffset.coerceAtLeast(0))
+                }
+                panX = if (zoom > 1.01f) maxPanForWidth(newPageWidth) / 2 else 0
+            }
+            if (firstLayout || widthChanged) {
+                Log.d(
+                    "PapyrusZoom",
+                    "event=fold_layout first=$firstLayout newViewport=${viewportWidthPx.toInt()} " +
+                        "zoom=$zoom newPan=$panX basePageWidthPx=$basePageWidthPx",
+                )
+            }
+            lastViewportWidth = viewportWidthPx.toInt()
+            lastViewportHeight = viewportHeightPx.toInt()
+            lastBasePageWidthPx = basePageWidthPx
+        }
+
         fun requestZoom(target: Float, focusX: Float, focusY: Float) {
             val coerced = target.coerceIn(1f, 6f)
             if (abs(coerced - zoom) < 0.01f) return
@@ -356,8 +404,9 @@ private fun PdfReaderContent(
             val newPageWidth = basePageWidthPx * coerced
             val aspect = state.pageAspectRatios
                 .getOrNull(listState.firstVisibleItemIndex) ?: 1.294f
-            val contentX = ((currentPanX.value + focusX - outerPaddingPx) / oldPageWidth)
-                .coerceIn(0f, 1f)
+            // Button zoom is deliberately page-centered; do not derive it from
+            // a possibly stale pan position (especially after fold/unfold).
+            val contentX = 0.5f
             panX = (outerPaddingPx + contentX * newPageWidth - focusX)
                 .roundToInt()
                 .coerceIn(0, maxPanForWidth(newPageWidth))
@@ -368,6 +417,12 @@ private fun PdfReaderContent(
                 offset = (contentY * newPageWidth * aspect - focusY)
                     .roundToInt()
                     .coerceAtLeast(0),
+            )
+            Log.d(
+                "PapyrusZoom",
+                "event=button target=$coerced oldZoom=$zoom oldPan=${currentPanX.value} " +
+                    "newPan=$panX viewport=${viewportWidthPx}x$viewportHeightPx " +
+                    "page=${listState.firstVisibleItemIndex} offset=${listState.firstVisibleItemScrollOffset}",
             )
             zoom = coerced
         }
@@ -410,7 +465,15 @@ private fun PdfReaderContent(
                                     distance = distance,
                                     aspect = state.pageAspectRatios
                                         .getOrNull(listState.firstVisibleItemIndex) ?: 1.294f,
-                                ).also { pinchStart = it }
+                                ).also {
+                                    pinchStart = it
+                                    Log.d(
+                                        "PapyrusZoom",
+                                        "event=pinch_start zoom=${it.zoom} pan=${it.panX} " +
+                                            "focus=${it.centroid} distance=${it.distance} " +
+                                            "viewport=${viewportWidthPx}x$viewportHeightPx",
+                                    )
+                                }
                                 val targetZoom = (start.zoom * distance / start.distance)
                                     .coerceIn(1f, 6f)
                                 val oldPageWidth = basePageWidthPx * start.zoom
@@ -439,6 +502,14 @@ private fun PdfReaderContent(
                                     if (change.positionChanged()) change.consume()
                                 }
                             } else {
+                                if (pinchStart != null) {
+                                    Log.d(
+                                        "PapyrusZoom",
+                                        "event=pinch_end zoom=$zoom pan=$panX " +
+                                            "page=${listState.firstVisibleItemIndex} " +
+                                            "offset=${listState.firstVisibleItemScrollOffset}",
+                                    )
+                                }
                                 pinchStart = null
                             }
                             if (event.changes.none { it.pressed }) break
@@ -571,6 +642,7 @@ private fun PdfReaderContent(
         ReferenceDialog(
             reference = reference,
             viewModel = viewModel,
+            excludePaperId = state.paperId,
             onDismiss = { selectedReference = null },
             onOpenLocal = { match ->
                 selectedReference = null
@@ -596,12 +668,21 @@ private fun PdfPage(
 ) {
     var bitmap by remember(index, renderWidthPx) { mutableStateOf<ImageBitmap?>(null) }
     var links by remember(index) { mutableStateOf<List<PdfPageLink>>(emptyList()) }
+    var citationRects by remember(index) { mutableStateOf<Map<Int, List<PdfNormalizedRect>>>(emptyMap()) }
+    val referencePages = remember(references) { references.map { it.pageIndex }.toSet() }
     LaunchedEffect(index, renderWidthPx) {
         val rendered = viewModel.renderPage(index, renderWidthPx)
         bitmap = rendered?.asImageBitmap()
     }
     LaunchedEffect(index) {
         links = viewModel.pageLinks(index)
+    }
+    LaunchedEffect(index, references) {
+        citationRects = if (index in referencePages || references.isEmpty()) {
+            emptyMap()
+        } else {
+            viewModel.citationRects(index, references.size)
+        }
     }
     val height = displayWidth * aspectRatio.coerceIn(0.3f, 4f)
     val pageReferences = references.filter { it.pageIndex == index }
@@ -645,6 +726,23 @@ private fun PdfPage(
             )
         }
 
+        citationRects.forEach { (number, rects) ->
+            val reference = references.firstOrNull { it.orderIndex + 1 == number } ?: return@forEach
+            rects.forEach { rect ->
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .offset(x = displayWidth * rect.x0, y = height * rect.y0)
+                        .size(
+                            width = (displayWidth * (rect.x1 - rect.x0)).coerceAtLeast(1.dp),
+                            height = (height * (rect.y1 - rect.y0)).coerceAtLeast(1.dp),
+                        )
+                        .semantics { contentDescription = "Citation [$number]" }
+                        .clickable { onReferenceClick(reference) },
+                )
+            }
+        }
+
         pageReferences.forEach { reference ->
             ReferenceRects.decode(reference.rectsJson).forEach { rect ->
                 Box(
@@ -667,6 +765,7 @@ private fun PdfPage(
 private fun ReferenceDialog(
     reference: PaperReferenceEntity,
     viewModel: ReaderViewModel,
+    excludePaperId: Long?,
     onDismiss: () -> Unit,
     onOpenLocal: (LocalReferenceMatch) -> Unit,
     onSearchScholar: () -> Unit,
@@ -676,7 +775,7 @@ private fun ReferenceDialog(
     var localMatch by remember(reference.id) { mutableStateOf<LocalReferenceMatch?>(null) }
     var checked by remember(reference.id) { mutableStateOf(false) }
     LaunchedEffect(reference.id) {
-        localMatch = viewModel.findLocalMatch(reference)
+        localMatch = viewModel.findLocalMatch(reference, excludePaperId)
         checked = true
     }
     AlertDialog(

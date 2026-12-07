@@ -90,6 +90,31 @@ class MuPdfDocument private constructor(
         )
     }
 
+    fun searchPage(index: Int, needle: String): List<PdfNormalizedRect> = synchronized(lock) {
+        checkOpen()
+        val page = document.loadPage(index)
+        try {
+            val bounds = page.getBounds()
+            val width = (bounds.x1 - bounds.x0).coerceAtLeast(1f)
+            val height = (bounds.y1 - bounds.y0).coerceAtLeast(1f)
+            page.search(needle).flatMap { quadRow ->
+                quadRow.mapNotNull { quad ->
+                    val rect = quad.toRect()
+                    if (!rect.isValid() || rect.isInfinite()) return@mapNotNull null
+                    val normalized = PdfNormalizedRect(
+                        x0 = ((rect.x0 - bounds.x0) / width).coerceIn(0f, 1f),
+                        y0 = ((rect.y0 - bounds.y0) / height).coerceIn(0f, 1f),
+                        x1 = ((rect.x1 - bounds.x0) / width).coerceIn(0f, 1f),
+                        y1 = ((rect.y1 - bounds.y0) / height).coerceIn(0f, 1f),
+                    )
+                    normalized.takeIf { it.x1 > it.x0 && it.y1 > it.y0 }
+                }
+            }
+        } finally {
+            page.destroy()
+        }
+    }
+
     fun pageText(index: Int): String = synchronized(lock) {
         checkOpen()
         val page = document.loadPage(index)

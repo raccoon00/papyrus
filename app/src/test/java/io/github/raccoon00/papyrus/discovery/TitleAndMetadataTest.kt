@@ -61,6 +61,20 @@ class TitleAndMetadataTest {
     }
 
     @Test
+    fun referenceArxivExtractionDoesNotUseContainingFileName() {
+        assertThat(
+            MetadataParsers.extractArxivIdFromReference(
+                "S. Yao et al. Tree of Thoughts. arXiv:2305.10601, 2023.",
+            ),
+        ).isEqualTo("2305.10601")
+        assertThat(
+            MetadataParsers.extractArxivIdFromReference(
+                "A reference with no identifier at all.",
+            ),
+        ).isNull()
+    }
+
+    @Test
     fun arxivAndDoiAreExtracted() {
         val text = "arXiv:1504.02382v2 [stat.ME] 12 Apr 2015\nhttps://doi.org/10.1000/xyz.123."
         assertThat(MetadataParsers.extractArxivId(text, "1504.02382v2.pdf")).isEqualTo("1504.02382")

@@ -359,8 +359,11 @@ class PaperRepository @Inject constructor(
         )
     }
 
-    suspend fun findLocalMatch(reference: PaperReferenceEntity): LocalReferenceMatch? {
-        val papers = paperDao.getAllPapers()
+    suspend fun findLocalMatch(
+        reference: PaperReferenceEntity,
+        excludePaperId: Long? = null,
+    ): LocalReferenceMatch? {
+        val papers = paperDao.getAllPapers().filter { it.id != excludePaperId }
         val exact = reference.doi?.let { doi ->
             papers.firstOrNull { it.doi?.equals(doi, ignoreCase = true) == true }
         } ?: reference.arxivId?.let { arxiv ->
@@ -379,10 +382,10 @@ class PaperRepository @Inject constructor(
                 .split(' ')
                 .filter { it.length > 3 }
                 .distinct()
-            if (words.size < 3) return@mapNotNull null
+            if (words.size < 4) return@mapNotNull null
             val hits = words.count { word -> raw.contains(word) }
             val score = hits.toDouble() / words.size
-            if (score >= 0.7) paper to score else null
+            if (score >= 0.8) paper to score else null
         }.maxByOrNull { it.second }?.first
         val copy = probable?.let { copyFor(it) }
         return if (probable != null && copy != null) {
