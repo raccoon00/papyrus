@@ -1,11 +1,16 @@
 package io.github.raccoon00.papyrus.viewer
 
 import android.graphics.Bitmap
+import android.util.Log
 import android.util.LruCache
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import io.github.raccoon00.papyrus.core.db.PaperReferenceEntity
+import io.github.raccoon00.papyrus.data.LocalReferenceMatch
 import io.github.raccoon00.papyrus.data.PaperRepository
+import io.github.raccoon00.papyrus.discovery.ReferenceExtractor
+import io.github.raccoon00.papyrus.pdf.PdfPageLink
 import io.github.raccoon00.papyrus.pdf.MuPdfDocument
 import java.io.File
 import javax.inject.Inject
@@ -38,13 +43,18 @@ sealed interface ReaderUiState {
 @HiltViewModel
 class ReaderViewModel @Inject constructor(
     private val repository: PaperRepository,
+    private val referenceExtractor: ReferenceExtractor,
 ) : ViewModel() {
     private val _state = MutableStateFlow<ReaderUiState>(ReaderUiState.Idle)
     val state: StateFlow<ReaderUiState> = _state.asStateFlow()
 
+    private val _references = MutableStateFlow<List<PaperReferenceEntity>>(emptyList())
+    val references: StateFlow<List<PaperReferenceEntity>> = _references.asStateFlow()
+
     private var document: MuPdfDocument? = null
     private var currentCopyId: Long? = null
     private var openJob: Job? = null
+    private val pageLinkCache = mutableMapOf<Int, List<PdfPageLink>>()
     private val cache = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
@@ -103,12 +113,43 @@ class ReaderViewModel @Inject constructor(
                     initialZoom = (view?.zoom ?: 1f).coerceIn(1f, 6f),
                     initialPanX = view?.panX ?: 0,
                 )
+                val existing = withContext(Dispatchers.IO) { repository.getReferences(copyId) }
+                _references.value = existing
+                Log.d("PapyrusReferences", "copy=$copyId existing refs=${existing.size}")
+                if (existing.isEmpty()) {
+                    val extracted = withContext(Dispatchers.IO) {
+                        runCatching { referenceExtractor.extract(file) }.getOrDefault(emptyList())
+                    }
+                    Log.d("PapyrusReferences", "copy=$copyId extracted refs=${extracted.size}")
+                    if (extracted.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            repository.saveReferences(paper.id, copyId, extracted)
+                        }
+                        _references.value = withContext(Dispatchers.IO) {
+                            repository.getReferences(copyId)
+                        }
+                    }
+                }
             } catch (t: Throwable) {
                 closeDocument()
                 fail(copyId, t.message ?: "Could not open this PDF")
             }
         }
     }
+
+    suspend fun pageLinks(index: Int): List<PdfPageLink> {
+        pageLinkCache[index]?.let { return it }
+        val doc = document ?: return emptyList()
+        return withContext(Dispatchers.IO) {
+            runCatching { doc.pageLinks(index) }.getOrDefault(emptyList())
+        }.also {
+            pageLinkCache[index] = it
+            Log.d("PapyrusLinks", "page=$index links=${it.size} uris=${it.map { link -> link.uri }}")
+        }
+    }
+
+    suspend fun findLocalMatch(reference: PaperReferenceEntity): LocalReferenceMatch? =
+        withContext(Dispatchers.IO) { repository.findLocalMatch(reference) }
 
     suspend fun renderPage(index: Int, targetWidth: Int): Bitmap? {
         val doc = document ?: return null
@@ -142,6 +183,8 @@ class ReaderViewModel @Inject constructor(
         document = null
         currentCopyId = null
         cache.evictAll()
+        pageLinkCache.clear()
+        _references.value = emptyList()
     }
 
     override fun onCleared() {

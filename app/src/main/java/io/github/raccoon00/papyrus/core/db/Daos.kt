@@ -28,6 +28,12 @@ interface PaperDao {
     @Query("SELECT * FROM papers ORDER BY COALESCE(lastAccessedAt, discoveredAt) DESC")
     suspend fun getAllPapers(): List<PaperEntity>
 
+    @Query("SELECT * FROM papers WHERE doi = :doi LIMIT 1")
+    suspend fun findByDoi(doi: String): PaperEntity?
+
+    @Query("SELECT * FROM papers WHERE arxivId = :arxivId LIMIT 1")
+    suspend fun findByArxivId(arxivId: String): PaperEntity?
+
     @Insert
     suspend fun insert(paper: PaperEntity): Long
 
@@ -153,6 +159,27 @@ interface TabDao {
 
     @Query("SELECT * FROM open_tabs ORDER BY position ASC")
     suspend fun getAll(): List<OpenTabEntity>
+}
+
+@Dao
+interface ReferenceDao {
+    @Query("SELECT * FROM paper_references WHERE copyId = :copyId ORDER BY orderIndex ASC")
+    suspend fun getForCopy(copyId: Long): List<PaperReferenceEntity>
+
+    @Query("SELECT * FROM paper_references WHERE copyId = :copyId ORDER BY orderIndex ASC")
+    fun observeForCopy(copyId: Long): Flow<List<PaperReferenceEntity>>
+
+    @Query("DELETE FROM paper_references WHERE copyId = :copyId")
+    suspend fun deleteForCopy(copyId: Long)
+
+    @Insert
+    suspend fun insertAll(references: List<PaperReferenceEntity>)
+
+    @Transaction
+    suspend fun replaceForCopy(copyId: Long, references: List<PaperReferenceEntity>) {
+        deleteForCopy(copyId)
+        if (references.isNotEmpty()) insertAll(references)
+    }
 }
 
 @Dao

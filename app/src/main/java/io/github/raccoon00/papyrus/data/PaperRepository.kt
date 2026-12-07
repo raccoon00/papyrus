@@ -11,12 +11,17 @@ import io.github.raccoon00.papyrus.core.db.OpenTabEntity
 import io.github.raccoon00.papyrus.core.db.PapyrusDatabase
 import io.github.raccoon00.papyrus.core.db.PaperCopyEntity
 import io.github.raccoon00.papyrus.core.db.PaperEntity
+import io.github.raccoon00.papyrus.core.db.PaperReferenceEntity
+import io.github.raccoon00.papyrus.core.db.ReferenceDao
+import io.github.raccoon00.papyrus.core.db.ReferenceRects
 import io.github.raccoon00.papyrus.core.db.TabRow
 import io.github.raccoon00.papyrus.core.settings.SettingsRepository
 import io.github.raccoon00.papyrus.core.util.buildSearchText
 import io.github.raccoon00.papyrus.core.util.normalizedTitleKey
 import io.github.raccoon00.papyrus.discovery.Classification
+import io.github.raccoon00.papyrus.discovery.ExtractedReference
 import io.github.raccoon00.papyrus.metadata.MetadataScheduler
+import io.github.raccoon00.papyrus.core.util.normalizeForSearch
 import io.github.raccoon00.papyrus.pdf.PdfAnalysis
 import java.io.File
 import javax.inject.Inject
@@ -43,6 +48,13 @@ data class AddResult(
     val duplicate: Boolean,
 )
 
+data class LocalReferenceMatch(
+    val paperId: Long,
+    val copyId: Long,
+    val title: String,
+    val exactIdentifier: Boolean,
+)
+
 @Singleton
 class PaperRepository @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -56,6 +68,7 @@ class PaperRepository @Inject constructor(
     private val copyDao = database.paperCopyDao()
     private val tabDao = database.tabDao()
     private val viewStateDao = database.viewStateDao()
+    private val referenceDao: ReferenceDao = database.referenceDao()
 
     val library: Flow<List<LibraryPaper>> = paperDao.observePapers().map { rows ->
         rows.map { row ->
@@ -321,6 +334,68 @@ class PaperRepository @Inject constructor(
     suspend fun updatePaper(paper: PaperEntity) = paperDao.update(paper)
 
     suspend fun getViewState(copyId: Long): CopyViewStateEntity? = viewStateDao.get(copyId)
+
+    suspend fun getReferences(copyId: Long): List<PaperReferenceEntity> =
+        referenceDao.getForCopy(copyId)
+
+    suspend fun saveReferences(paperId: Long, copyId: Long, references: List<ExtractedReference>) {
+        referenceDao.replaceForCopy(
+            copyId = copyId,
+            references = references.map { reference ->
+                PaperReferenceEntity(
+                    paperId = paperId,
+                    copyId = copyId,
+                    orderIndex = reference.orderIndex,
+                    rawText = reference.rawText,
+                    pageIndex = reference.pageIndex,
+                    rectsJson = ReferenceRects.encode(reference.rects),
+                    doi = reference.doi,
+                    arxivId = reference.arxivId,
+                    url = reference.url,
+                    title = reference.title,
+                    year = reference.year,
+                )
+            },
+        )
+    }
+
+    suspend fun findLocalMatch(reference: PaperReferenceEntity): LocalReferenceMatch? {
+        val papers = paperDao.getAllPapers()
+        val exact = reference.doi?.let { doi ->
+            papers.firstOrNull { it.doi?.equals(doi, ignoreCase = true) == true }
+        } ?: reference.arxivId?.let { arxiv ->
+            papers.firstOrNull { it.arxivId?.equals(arxiv, ignoreCase = true) == true }
+        }
+        if (exact != null) {
+            val copy = copyFor(exact)
+            if (copy != null) {
+                return LocalReferenceMatch(exact.id, copy.id, exact.title, exactIdentifier = true)
+            }
+        }
+
+        val raw = reference.rawText.normalizeForSearch()
+        val probable = papers.mapNotNull { paper ->
+            val words = paper.title.normalizeForSearch()
+                .split(' ')
+                .filter { it.length > 3 }
+                .distinct()
+            if (words.size < 3) return@mapNotNull null
+            val hits = words.count { word -> raw.contains(word) }
+            val score = hits.toDouble() / words.size
+            if (score >= 0.7) paper to score else null
+        }.maxByOrNull { it.second }?.first
+        val copy = probable?.let { copyFor(it) }
+        return if (probable != null && copy != null) {
+            LocalReferenceMatch(probable.id, copy.id, probable.title, exactIdentifier = false)
+        } else {
+            null
+        }
+    }
+
+    private suspend fun copyFor(paper: PaperEntity): PaperCopyEntity? {
+        val copies = copyDao.getForPaper(paper.id).filter { it.available }
+        return copies.firstOrNull { it.id == paper.preferredCopyId } ?: copies.firstOrNull()
+    }
 
     suspend fun saveViewState(copyId: Long, page: Int, offset: Int, zoom: Float, panX: Int) {
         viewStateDao.upsert(

@@ -6,6 +6,7 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.Relation
+import kotlinx.serialization.Serializable
 
 @Entity(
     tableName = "papers",
@@ -153,6 +154,53 @@ data class CopyViewStateEntity(
     val zoom: Float,
     val panX: Int,
     val updatedAt: Long,
+)
+
+@Serializable
+data class ReferenceRect(
+    val x0: Float,
+    val y0: Float,
+    val x1: Float,
+    val y1: Float,
+)
+
+object ReferenceRects {
+    private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+    private val serializer = kotlinx.serialization.builtins.ListSerializer(ReferenceRect.serializer())
+
+    fun encode(rects: List<ReferenceRect>): String = json.encodeToString(serializer, rects)
+
+    fun decode(value: String?): List<ReferenceRect> =
+        if (value.isNullOrBlank()) emptyList()
+        else runCatching { json.decodeFromString(serializer, value) }.getOrDefault(emptyList())
+}
+
+@Entity(
+    tableName = "paper_references",
+    foreignKeys = [
+        ForeignKey(
+            entity = PaperCopyEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["copyId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("copyId"), Index("paperId"), Index("pageIndex")],
+)
+data class PaperReferenceEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val paperId: Long,
+    val copyId: Long,
+    val orderIndex: Int,
+    val rawText: String,
+    val pageIndex: Int,
+    val rectsJson: String = "[]",
+    val doi: String? = null,
+    val arxivId: String? = null,
+    val url: String? = null,
+    val title: String? = null,
+    val year: Int? = null,
+    val matchedPaperId: Long? = null,
 )
 
 object MetadataStatus {

@@ -6,12 +6,13 @@ It watches folders on the device, identifies which PDFs look like papers, extrac
 titles/authors/keywords, remembers duplicate copies, and keeps reading state and
 tabs between launches.
 
-**Status:** milestone 1 is implemented: library, discovery, metadata enrichment,
-duplicate handling, viewer, tabs and state persistence. Text highlighting and
-reference links are next.
+**Status:** library, discovery, metadata enrichment, duplicate handling, viewer,
+tabs, immersive reader controls, PDF links and reference pop-ups are implemented.
+Text selection and yellow highlighting are next.
 
 ![Library](docs/screenshots/library.png)
 ![Reader](docs/screenshots/reader.png)
+![Reference popup](docs/screenshots/reference.png)
 
 ## Features
 
@@ -38,9 +39,14 @@ reference links are next.
   scrolling. The controls include a page slider for quick navigation.
 - **Tabs** with a pinned library tab. Open tabs are restored after a restart,
   but the app always starts on the library tab.
+- **Links and references**: embedded PDF links open in the system browser;
+  internal links scroll within the document. Reference sections are extracted
+  from the PDF and turned into tappable entries. A reference pop-up shows the
+  raw citation, offers a local-paper match when available, and falls back to
+  Google Scholar in the system browser.
 - **Discovery report** with every scan decision, score and reason codes, plus a
   force-add action and JSON export.
-- **Logging** for USB debugging: `adb logcat -s PapyrusDiscovery:D PapyrusMetadata:D`.
+- **Logging** for USB debugging: `adb logcat -s PapyrusDiscovery:D PapyrusMetadata:D PapyrusLinks:D PapyrusReferences:D`.
 
 ## Requirements
 
@@ -140,7 +146,12 @@ adb shell run-as io.github.raccoon00.papyrus cat files/reports/<name>.json > rep
 5. **Enrichment** runs in WorkManager only for newly added papers. arXiv,
    Crossref and OpenAlex responses are merged and cached; failures retry with
    backoff. No metadata request is repeated just because the browser opens.
-6. **Manual override**: rejected/uncertain files remain in the discovery report
+6. **References** are extracted locally from the preferred copy: the reader
+   finds the reference heading, splits numbered or author-year entries, and
+   stores normalized line rectangles for tappable overlays. Reference extraction
+   also happens lazily when opening an existing paper that has no cached
+   references.
+7. **Manual override**: rejected/uncertain files remain in the discovery report
    and can be added with **Add anyway**. This is logged as `forced_by_user`
    with the original score and reasons.
 
@@ -163,13 +174,19 @@ app/src/main/java/io/github/raccoon00/papyrus/
 
 ## Known limitations / next milestone
 
-- Yellow text highlighting that modifies the original PDF.
-- Reference pop-ups and reference links (local open, web-search fallback).
+- Yellow text selection and highlighting that modifies the original PDF. The
+  current links/references milestone is complete.
+- Optional online enrichment of reference entries; the current version parses
+  references from the PDF itself.
 - Automatic move/rename into a managed paper directory and zip/share.
 - Online metadata matching is intentionally conservative; papers not indexed by
   Crossref/OpenAlex stay local-only. Identifier-backed titles (DOI/arXiv) are
   trusted over a weak local title, which fixes download-cover pages that show
   the journal name instead of the article title.
+- Reference parsing supports numbered styles and common author-year styles; a
+  very unusual citation layout may produce imprecise entry boundaries. Local
+  matching is exact DOI/arXiv first, then a high-confidence title match; the
+  UI labels title-only matches as "Possible local match".
 - All-files access is required; a SAF-folder mode could be added later.
 - The debug APK includes both x86_64 and arm64 native libraries and is ~110 MB;
   release packaging should use per-ABI APKs or an app bundle.

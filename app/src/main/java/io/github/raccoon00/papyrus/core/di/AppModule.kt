@@ -11,6 +11,7 @@ import io.github.raccoon00.papyrus.core.db.DiscoveryLogDao
 import io.github.raccoon00.papyrus.core.db.PapyrusDatabase
 import io.github.raccoon00.papyrus.core.db.PaperCopyDao
 import io.github.raccoon00.papyrus.core.db.PaperDao
+import io.github.raccoon00.papyrus.core.db.ReferenceDao
 import io.github.raccoon00.papyrus.core.db.ScannedFileDao
 import io.github.raccoon00.papyrus.core.db.TabDao
 import io.github.raccoon00.papyrus.core.db.ViewStateDao
@@ -26,6 +27,7 @@ object AppModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): PapyrusDatabase =
         Room.databaseBuilder(context, PapyrusDatabase::class.java, "papyrus.db")
+            .addMigrations(PapyrusDatabase.MIGRATION_2_3)
             .fallbackToDestructiveMigration()
             .build()
 
@@ -35,6 +37,7 @@ object AppModule {
     @Provides fun provideDiscoveryLogDao(db: PapyrusDatabase): DiscoveryLogDao = db.discoveryLogDao()
     @Provides fun provideTabDao(db: PapyrusDatabase): TabDao = db.tabDao()
     @Provides fun provideViewStateDao(db: PapyrusDatabase): ViewStateDao = db.viewStateDao()
+    @Provides fun provideReferenceDao(db: PapyrusDatabase): ReferenceDao = db.referenceDao()
 
     @Provides
     @Singleton

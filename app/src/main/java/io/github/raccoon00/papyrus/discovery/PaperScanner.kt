@@ -49,6 +49,7 @@ class PaperScanner @Inject constructor(
     private val analyzer: PdfAnalyzer,
     private val classifier: PaperClassifier,
     private val repository: PaperRepository,
+    private val referenceExtractor: ReferenceExtractor,
     private val scannedFileDao: ScannedFileDao,
     private val logger: DiscoveryLogger,
 ) {
@@ -93,6 +94,23 @@ class PaperScanner @Inject constructor(
                         when {
                             result.newPaper -> papers++
                             result.duplicate -> copies++
+                        }
+                        runCatching {
+                            val references = referenceExtractor.extract(file)
+                            repository.saveReferences(result.paperId, result.copyId, references)
+                            logger.log(
+                                event = "references",
+                                file = file,
+                                message = "count=${references.size}",
+                                paperId = result.paperId,
+                                copyId = result.copyId,
+                            )
+                        }.onFailure { error ->
+                            logger.log(
+                                event = DiscoveryLogger.EVENT_ERROR,
+                                file = file,
+                                message = "reference extraction: ${error.message ?: error.javaClass.simpleName}",
+                            )
                         }
                     } else {
                         rejected++

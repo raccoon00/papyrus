@@ -3,11 +3,14 @@ package io.github.raccoon00.papyrus.viewer
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,17 +21,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -37,12 +45,18 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,8 +65,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -64,15 +80,23 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import io.github.raccoon00.papyrus.core.db.PaperReferenceEntity
+import io.github.raccoon00.papyrus.core.db.ReferenceRects
+import io.github.raccoon00.papyrus.data.LocalReferenceMatch
+import io.github.raccoon00.papyrus.pdf.PdfPageLink
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
 @Composable
@@ -83,7 +107,9 @@ fun PdfViewerScreen(
     onToggleChrome: () -> Unit,
     onHideChrome: () -> Unit,
     onRetry: (Long) -> Unit,
+    onOpenLocalPaper: (Long, Long) -> Unit,
 ) {
+    val references by viewModel.references.collectAsStateWithLifecycle()
     when (state) {
         ReaderUiState.Idle -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("No document open", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -126,6 +152,8 @@ fun PdfViewerScreen(
                 chromeVisible = chromeVisible,
                 onToggleChrome = onToggleChrome,
                 onHideChrome = onHideChrome,
+                references = references,
+                onOpenLocalPaper = onOpenLocalPaper,
             )
         }
     }
@@ -138,13 +166,19 @@ private data class ViewSnapshot(
     val panX: Int,
 )
 
-private data class ZoomAnchor(
-    val oldZoom: Float,
-    val focusX: Float,
-    val focusY: Float,
-    val oldPan: Int,
+private data class PinchStart(
+    val zoom: Float,
+    val panX: Int,
     val pageIndex: Int,
-    val oldOffset: Int,
+    val offset: Int,
+    val centroid: Offset,
+    val distance: Float,
+    val aspect: Float,
+)
+
+private data class VerticalTarget(
+    val pageIndex: Int,
+    val offset: Int,
 )
 
 @Composable
@@ -154,15 +188,19 @@ private fun PdfReaderContent(
     chromeVisible: Boolean,
     onToggleChrome: () -> Unit,
     onHideChrome: () -> Unit,
+    references: List<PaperReferenceEntity>,
+    onOpenLocalPaper: (Long, Long) -> Unit,
 ) {
+    val context = LocalContext.current
+    var selectedReference by remember { mutableStateOf<PaperReferenceEntity?>(null) }
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = state.initialPage,
         initialFirstVisibleItemScrollOffset = state.initialOffset,
     )
-    val horizontalState = rememberScrollState(initial = state.initialPanX)
+    var panX by rememberSaveable(state.copyId) { mutableIntStateOf(state.initialPanX) }
     var zoom by rememberSaveable(state.copyId) { mutableStateOf(state.initialZoom) }
     var settledZoom by remember(state.copyId) { mutableFloatStateOf(state.initialZoom) }
-    var pendingZoomAnchor by remember { mutableStateOf<ZoomAnchor?>(null) }
+    val verticalTargets = remember { MutableStateFlow<VerticalTarget?>(null) }
     var sliderDragging by remember { mutableStateOf(false) }
     var sliderPosition by remember(state.copyId) {
         mutableFloatStateOf((state.initialPage + 1).toFloat())
@@ -170,16 +208,19 @@ private fun PdfReaderContent(
     var suppressHideUntil by remember { mutableLongStateOf(0L) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentZoom = rememberUpdatedState(zoom)
+    val currentPanX = rememberUpdatedState(panX)
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        verticalTargets.filterNotNull().collect { target ->
+            withFrameNanos { }
+            listState.scrollToItem(target.pageIndex, target.offset)
+        }
+    }
 
     LaunchedEffect(zoom) {
         delay(180)
         settledZoom = zoom
-    }
-
-    LaunchedEffect(state.copyId) {
-        delay(60)
-        horizontalState.scrollTo(state.initialPanX)
     }
 
     LaunchedEffect(state.copyId) {
@@ -207,7 +248,7 @@ private fun PdfReaderContent(
                 page = listState.firstVisibleItemIndex,
                 offset = listState.firstVisibleItemScrollOffset,
                 zoom = zoom,
-                panX = horizontalState.value,
+                panX = panX,
             )
         }.collectLatest { snapshot ->
             delay(650)
@@ -229,7 +270,7 @@ private fun PdfReaderContent(
                     listState.firstVisibleItemIndex,
                     listState.firstVisibleItemScrollOffset,
                     currentZoom.value,
-                    horizontalState.value,
+                    panX,
                 )
             }
         }
@@ -241,9 +282,40 @@ private fun PdfReaderContent(
                 listState.firstVisibleItemIndex,
                 listState.firstVisibleItemScrollOffset,
                 currentZoom.value,
-                horizontalState.value,
+                panX,
             )
         }
+    }
+
+    fun openUri(uri: String) {
+        val pageMatch = Regex("""[#?&]page=(\d+)""").find(uri)
+        if (pageMatch != null) {
+            val page = pageMatch.groupValues[1].toIntOrNull()
+            if (page != null && page >= 1) {
+                scope.launch { listState.scrollToItem((page - 1).coerceAtMost(state.pageCount - 1)) }
+            }
+            return
+        }
+        val normalized = when {
+            uri.startsWith("http://", ignoreCase = true) ||
+                uri.startsWith("https://", ignoreCase = true) ||
+                uri.startsWith("mailto:", ignoreCase = true) -> uri
+            uri.startsWith("www.", ignoreCase = true) -> "https://$uri"
+            else -> return
+        }
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(normalized)))
+        }.onFailure {
+            Toast.makeText(context, "Could not open link", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun searchScholar(reference: PaperReferenceEntity) {
+        val query = reference.rawText
+            .replace(Regex("""^\s*(\[\d+\]|\d+\.)\s*"""), "")
+            .take(300)
+        val url = "https://scholar.google.com/scholar?q=" + Uri.encode(query)
+        openUri(url)
     }
 
     BoxWithConstraints(
@@ -264,39 +336,38 @@ private fun PdfReaderContent(
             (basePageWidth * settledZoom).toPx()
         }.toInt().coerceIn(240, 2400)
 
-        LaunchedEffect(pendingZoomAnchor, zoom) {
-            val anchor = pendingZoomAnchor ?: return@LaunchedEffect
-            delay(70)
-            val oldPageWidth = basePageWidthPx * anchor.oldZoom
-            val newPageWidth = basePageWidthPx * zoom
-            if (oldPageWidth > 0f && newPageWidth > 0f) {
-                val focusX = anchor.focusX.coerceIn(0f, viewportWidthPx)
-                val focusY = anchor.focusY.coerceIn(0f, viewportHeightPx)
-                val contentX = ((anchor.oldPan + focusX - outerPaddingPx) / oldPageWidth)
-                    .coerceIn(0f, 1f)
-                val desiredPan = (outerPaddingPx + contentX * newPageWidth - focusX).roundToInt()
-                horizontalState.scrollTo(desiredPan.coerceIn(0, horizontalState.maxValue))
+        fun maxPanForWidth(pageWidthPx: Float): Int =
+            (pageWidthPx + outerPaddingPx * 2f - viewportWidthPx)
+                .roundToInt()
+                .coerceAtLeast(0)
 
-                val aspect = state.pageAspectRatios.getOrNull(anchor.pageIndex) ?: 1.294f
-                val oldPageHeight = oldPageWidth * aspect
-                val newPageHeight = newPageWidth * aspect
-                val contentY = ((anchor.oldOffset + focusY) / oldPageHeight).coerceIn(0f, 1f)
-                val desiredOffset = (contentY * newPageHeight - focusY).roundToInt()
-                listState.scrollToItem(anchor.pageIndex, desiredOffset.coerceAtLeast(0))
-            }
-            pendingZoomAnchor = null
+        LaunchedEffect(contentWidth) {
+            val maxPan = maxPanForWidth(with(density) { contentWidth.toPx() })
+            if (panX > maxPan) panX = maxPan
+        }
+        LaunchedEffect(zoom) {
+            if (zoom <= 1.01f) panX = 0
         }
 
         fun requestZoom(target: Float, focusX: Float, focusY: Float) {
             val coerced = target.coerceIn(1f, 6f)
             if (abs(coerced - zoom) < 0.01f) return
-            pendingZoomAnchor = ZoomAnchor(
-                oldZoom = zoom,
-                focusX = focusX,
-                focusY = focusY,
-                oldPan = horizontalState.value,
+            val oldPageWidth = basePageWidthPx * zoom
+            val newPageWidth = basePageWidthPx * coerced
+            val aspect = state.pageAspectRatios
+                .getOrNull(listState.firstVisibleItemIndex) ?: 1.294f
+            val contentX = ((currentPanX.value + focusX - outerPaddingPx) / oldPageWidth)
+                .coerceIn(0f, 1f)
+            panX = (outerPaddingPx + contentX * newPageWidth - focusX)
+                .roundToInt()
+                .coerceIn(0, maxPanForWidth(newPageWidth))
+            val contentY = ((listState.firstVisibleItemScrollOffset + focusY) /
+                (oldPageWidth * aspect)).coerceIn(0f, 1f)
+            verticalTargets.value = VerticalTarget(
                 pageIndex = listState.firstVisibleItemIndex,
-                oldOffset = listState.firstVisibleItemScrollOffset,
+                offset = (contentY * newPageWidth * aspect - focusY)
+                    .roundToInt()
+                    .coerceAtLeast(0),
             )
             zoom = coerced
         }
@@ -317,8 +388,7 @@ private fun PdfReaderContent(
                 }
                 .pointerInput(state.copyId) {
                     awaitEachGesture {
-                        var previousDistance = 0f
-                        var previousCentroid = Offset.Zero
+                        var pinchStart: PinchStart? = null
                         while (true) {
                             val event = awaitPointerEvent()
                             val pressed = event.changes.filter { it.pressed }
@@ -327,36 +397,49 @@ private fun PdfReaderContent(
                                 val second = pressed[1].position
                                 val centroid = (first + second) / 2f
                                 val distance = (first - second).getDistance()
-                                if (previousDistance > 1f && distance > 1f) {
-                                    val factor = distance / previousDistance
-                                    if (factor.isFinite() && factor > 0f) {
-                                        val oldZoom = currentZoom.value
-                                        val newZoom = (oldZoom * factor).coerceIn(1f, 6f)
-                                        if (abs(newZoom - oldZoom) > 0.001f) {
-                                            pendingZoomAnchor = ZoomAnchor(
-                                                oldZoom = oldZoom,
-                                                focusX = centroid.x,
-                                                focusY = centroid.y,
-                                                oldPan = horizontalState.value,
-                                                pageIndex = listState.firstVisibleItemIndex,
-                                                oldOffset = listState.firstVisibleItemScrollOffset,
-                                            )
-                                            zoom = newZoom
-                                        }
-                                        if (oldZoom > 1.01f || newZoom > 1.01f) {
-                                            val pan = centroid - previousCentroid
-                                            listState.dispatchRawDelta(-pan.y)
-                                        }
-                                        event.changes.forEach { change ->
-                                            if (change.positionChanged()) change.consume()
-                                        }
+                                if (distance <= 1f) {
+                                    if (event.changes.none { it.pressed }) break
+                                    continue
+                                }
+                                val start = pinchStart ?: PinchStart(
+                                    zoom = currentZoom.value,
+                                    panX = currentPanX.value,
+                                    pageIndex = listState.firstVisibleItemIndex,
+                                    offset = listState.firstVisibleItemScrollOffset,
+                                    centroid = centroid,
+                                    distance = distance,
+                                    aspect = state.pageAspectRatios
+                                        .getOrNull(listState.firstVisibleItemIndex) ?: 1.294f,
+                                ).also { pinchStart = it }
+                                val targetZoom = (start.zoom * distance / start.distance)
+                                    .coerceIn(1f, 6f)
+                                val oldPageWidth = basePageWidthPx * start.zoom
+                                val newPageWidth = basePageWidthPx * targetZoom
+                                if (oldPageWidth > 0f && newPageWidth > 0f) {
+                                    val contentX = ((start.panX + start.centroid.x - outerPaddingPx) /
+                                        oldPageWidth).coerceIn(0f, 1f)
+                                    panX = (outerPaddingPx + contentX * newPageWidth - centroid.x)
+                                        .roundToInt()
+                                        .coerceIn(0, maxPanForWidth(newPageWidth))
+                                    val oldPageHeight = oldPageWidth * start.aspect
+                                    val newPageHeight = newPageWidth * start.aspect
+                                    val contentY = ((start.offset + start.centroid.y) / oldPageHeight)
+                                        .coerceIn(0f, 1f)
+                                    verticalTargets.value = VerticalTarget(
+                                        pageIndex = start.pageIndex,
+                                        offset = (contentY * newPageHeight - centroid.y)
+                                            .roundToInt()
+                                            .coerceAtLeast(0),
+                                    )
+                                    if (abs(targetZoom - currentZoom.value) > 0.001f) {
+                                        zoom = targetZoom
                                     }
                                 }
-                                previousDistance = distance
-                                previousCentroid = centroid
+                                event.changes.forEach { change ->
+                                    if (change.positionChanged()) change.consume()
+                                }
                             } else {
-                                previousDistance = 0f
-                                previousCentroid = Offset.Zero
+                                pinchStart = null
                             }
                             if (event.changes.none { it.pressed }) break
                         }
@@ -366,13 +449,14 @@ private fun PdfReaderContent(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .horizontalScroll(horizontalState),
+                    .clipToBounds(),
             ) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
-                        .width(contentWidth)
-                        .fillMaxHeight(),
+                        .requiredWidth(contentWidth)
+                        .fillMaxHeight()
+                        .offset { IntOffset(-panX, 0) },
                     contentPadding = PaddingValues(horizontal = outerPadding, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -385,6 +469,9 @@ private fun PdfReaderContent(
                             aspectRatio = state.pageAspectRatios.getOrNull(index) ?: 1.294f,
                             viewModel = viewModel,
                             copyName = state.copyName,
+                            references = references,
+                            onOpenUri = ::openUri,
+                            onReferenceClick = { selectedReference = it },
                         )
                     }
                 }
@@ -479,6 +566,20 @@ private fun PdfReaderContent(
             }
         }
     }
+
+    selectedReference?.let { reference ->
+        ReferenceDialog(
+            reference = reference,
+            viewModel = viewModel,
+            onDismiss = { selectedReference = null },
+            onOpenLocal = { match ->
+                selectedReference = null
+                onOpenLocalPaper(match.paperId, match.copyId)
+            },
+            onSearchScholar = { searchScholar(reference) },
+            onOpenUrl = ::openUri,
+        )
+    }
 }
 
 @Composable
@@ -489,13 +590,21 @@ private fun PdfPage(
     aspectRatio: Float,
     viewModel: ReaderViewModel,
     copyName: String,
+    references: List<PaperReferenceEntity>,
+    onOpenUri: (String) -> Unit,
+    onReferenceClick: (PaperReferenceEntity) -> Unit,
 ) {
     var bitmap by remember(index, renderWidthPx) { mutableStateOf<ImageBitmap?>(null) }
+    var links by remember(index) { mutableStateOf<List<PdfPageLink>>(emptyList()) }
     LaunchedEffect(index, renderWidthPx) {
         val rendered = viewModel.renderPage(index, renderWidthPx)
         bitmap = rendered?.asImageBitmap()
     }
+    LaunchedEffect(index) {
+        links = viewModel.pageLinks(index)
+    }
     val height = displayWidth * aspectRatio.coerceIn(0.3f, 4f)
+    val pageReferences = references.filter { it.pageIndex == index }
     Box(
         modifier = Modifier
             .width(displayWidth)
@@ -513,7 +622,128 @@ private fun PdfPage(
                 contentScale = ContentScale.FillWidth,
             )
         } else {
-            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+            CircularProgressIndicator(
+                modifier = Modifier
+                    .size(24.dp)
+                    .align(Alignment.Center),
+                strokeWidth = 2.dp,
+            )
+        }
+
+        links.forEach { link ->
+            val rect = link.rect
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset(x = displayWidth * rect.x0, y = height * rect.y0)
+                    .size(
+                        width = (displayWidth * (rect.x1 - rect.x0)).coerceAtLeast(1.dp),
+                        height = (height * (rect.y1 - rect.y0)).coerceAtLeast(1.dp),
+                    )
+                    .semantics { contentDescription = "Embedded link" }
+                    .clickable { onOpenUri(link.uri) },
+            )
+        }
+
+        pageReferences.forEach { reference ->
+            ReferenceRects.decode(reference.rectsJson).forEach { rect ->
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .offset(x = displayWidth * rect.x0, y = height * rect.y0)
+                        .size(
+                            width = (displayWidth * (rect.x1 - rect.x0)).coerceAtLeast(1.dp),
+                            height = (height * (rect.y1 - rect.y0)).coerceAtLeast(1.dp),
+                        )
+                        .semantics { contentDescription = "Reference ${reference.orderIndex}" }
+                        .clickable { onReferenceClick(reference) },
+                )
+            }
         }
     }
+}
+
+@Composable
+private fun ReferenceDialog(
+    reference: PaperReferenceEntity,
+    viewModel: ReaderViewModel,
+    onDismiss: () -> Unit,
+    onOpenLocal: (LocalReferenceMatch) -> Unit,
+    onSearchScholar: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+) {
+    val clipboard = LocalClipboardManager.current
+    var localMatch by remember(reference.id) { mutableStateOf<LocalReferenceMatch?>(null) }
+    var checked by remember(reference.id) { mutableStateOf(false) }
+    LaunchedEffect(reference.id) {
+        localMatch = viewModel.findLocalMatch(reference)
+        checked = true
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Reference") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    reference.rawText,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                reference.doi?.let {
+                    Text(
+                        "DOI: $it",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+                if (checked) {
+                    val match = localMatch
+                    if (match != null) {
+                        Text(
+                            (if (match.exactIdentifier) "Local paper: " else "Possible local match: ") +
+                                match.title,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 10.dp),
+                        )
+                        TextButton(onClick = { onOpenLocal(match) }) {
+                            Text("Open in new tab")
+                        }
+                    } else {
+                        Text(
+                            "Not found in the library.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 10.dp),
+                        )
+                    }
+                } else {
+                    Text(
+                        "Looking for a local match…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 10.dp),
+                    )
+                }
+                TextButton(onClick = onSearchScholar) {
+                    Text("Search Google Scholar")
+                }
+                reference.url?.takeIf { it.isNotBlank() }?.let { url ->
+                    TextButton(onClick = { onOpenUrl(url) }) {
+                        Text("Open link")
+                    }
+                }
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(reference.rawText))
+                }) {
+                    Text("Copy reference")
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
 }

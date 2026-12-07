@@ -167,6 +167,7 @@ fun PapyrusRoot(
                     onToggleChrome = { viewerChromeVisible = !viewerChromeVisible },
                     onHideChrome = { viewerChromeVisible = false },
                     onRetry = { copyId -> readerViewModel.retry(copyId) },
+                    onOpenLocalPaper = { paperId, copyId -> mainViewModel.openCopy(paperId, copyId) },
                 )
                 val showChrome = viewerChromeVisible
                 AnimatedVisibility(
