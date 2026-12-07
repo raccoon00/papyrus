@@ -42,7 +42,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope,
         SharingStarted.WhileSubscribed(5_000),
         SettingsUiState(
-            settings = AppSettings(SettingsRepository.defaultScanTargets(), null, true, 0),
+            settings = AppSettings(SettingsRepository.defaultScanTargets(), true, 0),
             hasAllFilesAccess = access.hasAccess(),
             progress = null,
         ),

@@ -24,7 +24,6 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
 
 data class AppSettings(
     val scanTargets: List<String>,
-    val activeTabCopyId: Long?,
     val onlineMetadata: Boolean,
     val lastScanAt: Long,
     val hiddenUris: Set<String> = emptySet(),
@@ -38,7 +37,6 @@ class SettingsRepository @Inject constructor(
     private val stringList = ListSerializer(String.serializer())
 
     private val scanTargetsKey = stringPreferencesKey("scan_targets")
-    private val activeTabKey = longPreferencesKey("active_tab_copy_id")
     private val onlineMetadataKey = booleanPreferencesKey("online_metadata")
     private val lastScanKey = longPreferencesKey("last_scan_at")
     private val hiddenUrisKey = androidx.datastore.preferences.core.stringSetPreferencesKey("hidden_uris")
@@ -48,7 +46,6 @@ class SettingsRepository @Inject constructor(
             scanTargets = prefs[scanTargetsKey]
                 ?.let { runCatching { json.decodeFromString(stringList, it) }.getOrNull() }
                 ?: defaultScanTargets(),
-            activeTabCopyId = prefs[activeTabKey]?.takeIf { it >= 0 },
             onlineMetadata = prefs[onlineMetadataKey] ?: true,
             lastScanAt = prefs[lastScanKey] ?: 0L,
             hiddenUris = prefs[hiddenUrisKey] ?: emptySet(),
@@ -70,12 +67,6 @@ class SettingsRepository @Inject constructor(
     suspend fun resetScanTargets() {
         context.settingsDataStore.edit { prefs ->
             prefs[scanTargetsKey] = json.encodeToString(stringList, defaultScanTargets())
-        }
-    }
-
-    suspend fun setActiveTab(copyId: Long?) {
-        context.settingsDataStore.edit { prefs ->
-            if (copyId == null) prefs.remove(activeTabKey) else prefs[activeTabKey] = copyId
         }
     }
 
