@@ -32,11 +32,13 @@ citation links are implemented. Text selection and yellow highlighting are next.
 - **Library** with full-width multiline titles, thumbnail (first page by
   default), colored keyword chips, gray authors, search, and recent-access /
   new-discovery ordering.
-- **Reader** with continuous pages, pinch zoom centered on the gesture,
-  fit-width mode (no horizontal scrolling when fitted), saved scroll/zoom
-  state, and transient controls: the tab strip and bottom controls are hidden
-  on open, revealed by tapping the center of the page, and hidden again when
-  scrolling. The controls include a page slider for quick navigation.
+- **Reader** with continuous pages, center-locked pinch zoom (the page under
+  the viewport center stays put while scaling; a separate two-finger drag pans
+  without scaling), fit-width mode (no horizontal scrolling when fitted),
+  saved scroll/zoom state, and transient controls: the tab strip and bottom
+  controls are hidden on open, revealed by tapping the center of the page,
+  and hidden again when scrolling. The controls include a page slider for
+  quick navigation.
 - **Tabs** with a pinned library tab. Open tabs are restored after a restart,
   but the app always starts on the library tab.
 - **Links and references**: embedded PDF links open in the system browser;

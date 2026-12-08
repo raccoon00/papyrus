@@ -445,6 +445,8 @@ private fun PdfReaderContent(
                 .pointerInput(state.copyId) {
                     awaitEachGesture {
                         var pinchStart: PinchStart? = null
+                        var previousCentroid: Offset? = null
+                        var pinchMode = ""
                         while (true) {
                             val event = awaitPointerEvent()
                             val pressed = event.changes.filter { it.pressed }
@@ -475,30 +477,50 @@ private fun PdfReaderContent(
                                             "viewport=${viewportWidthPx}x$viewportHeightPx",
                                     )
                                 }
-                                val targetZoom = (start.zoom * distance / start.distance)
-                                    .coerceIn(1f, 6f)
-                                val oldPageWidth = basePageWidthPx * start.zoom
-                                val newPageWidth = basePageWidthPx * targetZoom
-                                if (oldPageWidth > 0f && newPageWidth > 0f) {
-                                    val contentX = ((start.panX + start.centroid.x - outerPaddingPx) /
-                                        oldPageWidth).coerceIn(0f, 1f)
-                                    panX = (outerPaddingPx + contentX * newPageWidth - centroid.x)
-                                        .roundToInt()
-                                        .coerceIn(0, maxPanForWidth(newPageWidth))
-                                    val oldPageHeight = oldPageWidth * start.aspect
-                                    val newPageHeight = newPageWidth * start.aspect
-                                    val contentY = ((start.offset + start.centroid.y) / oldPageHeight)
-                                        .coerceIn(0f, 1f)
-                                    verticalTargets.value = VerticalTarget(
-                                        pageIndex = start.pageIndex,
-                                        offset = (contentY * newPageHeight - centroid.y)
+                                val scaleDelta = abs(distance / start.distance - 1f)
+                                if (scaleDelta > 0.02f) {
+                                    pinchMode = "center_scale"
+                                    // Zoom around the viewport center. Deliberately ignore
+                                    // centroid movement while scaling; otherwise a natural
+                                    // pinch that also drifts sideways makes the page run away.
+                                    val targetZoom = (start.zoom * distance / start.distance)
+                                        .coerceIn(1f, 6f)
+                                    val oldPageWidth = basePageWidthPx * start.zoom
+                                    val newPageWidth = basePageWidthPx * targetZoom
+                                    if (oldPageWidth > 0f && newPageWidth > 0f) {
+                                        val focusX = viewportWidthPx / 2f
+                                        val focusY = viewportHeightPx / 2f
+                                        val contentX = ((start.panX + focusX - outerPaddingPx) /
+                                            oldPageWidth).coerceIn(0f, 1f)
+                                        panX = (outerPaddingPx + contentX * newPageWidth - focusX)
                                             .roundToInt()
-                                            .coerceAtLeast(0),
-                                    )
-                                    if (abs(targetZoom - currentZoom.value) > 0.001f) {
-                                        zoom = targetZoom
+                                            .coerceIn(0, maxPanForWidth(newPageWidth))
+                                        val oldPageHeight = oldPageWidth * start.aspect
+                                        val newPageHeight = newPageWidth * start.aspect
+                                        val contentY = ((start.offset + focusY) / oldPageHeight)
+                                            .coerceIn(0f, 1f)
+                                        verticalTargets.value = VerticalTarget(
+                                            pageIndex = start.pageIndex,
+                                            offset = (contentY * newPageHeight - focusY)
+                                                .roundToInt()
+                                                .coerceAtLeast(0),
+                                        )
+                                        if (abs(targetZoom - currentZoom.value) > 0.001f) {
+                                            zoom = targetZoom
+                                        }
+                                    }
+                                } else {
+                                    // Two-finger pan without scaling.
+                                    pinchMode = "pan"
+                                    val previous = previousCentroid
+                                    if (previous != null) {
+                                        val pan = centroid - previous
+                                        panX = (currentPanX.value - pan.x.roundToInt())
+                                            .coerceIn(0, maxPanForWidth(basePageWidthPx * currentZoom.value))
+                                        listState.dispatchRawDelta(-pan.y)
                                     }
                                 }
+                                previousCentroid = centroid
                                 event.changes.forEach { change ->
                                     if (change.positionChanged()) change.consume()
                                 }
@@ -508,10 +530,12 @@ private fun PdfReaderContent(
                                         "PapyrusZoom",
                                         "event=pinch_end zoom=$zoom pan=$panX " +
                                             "page=${listState.firstVisibleItemIndex} " +
-                                            "offset=${listState.firstVisibleItemScrollOffset}",
+                                            "offset=${listState.firstVisibleItemScrollOffset} " +
+                                            "mode=$pinchMode",
                                     )
                                 }
                                 pinchStart = null
+                                previousCentroid = null
                             }
                             if (event.changes.none { it.pressed }) break
                         }
