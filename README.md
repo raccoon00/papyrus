@@ -32,13 +32,15 @@ citation links are implemented. Text selection and yellow highlighting are next.
 - **Library** with full-width multiline titles, thumbnail (first page by
   default), colored keyword chips, gray authors, search, and recent-access /
   new-discovery ordering.
-- **Reader** with continuous pages, center-locked pinch zoom (the page under
-  the viewport center stays put while scaling; a separate two-finger drag pans
-  without scaling), fit-width mode (no horizontal scrolling when fitted),
-  saved scroll/zoom state, and transient controls: the tab strip and bottom
-  controls are hidden on open, revealed by tapping the center of the page,
-  and hidden again when scrolling. The controls include a page slider for
-  quick navigation.
+- **Reader** with continuous pages, finger-anchored pinch zoom (the content
+  under the midpoint of your fingers stays under it while spreading, pinching,
+  or dragging; one continuous gesture), one-finger horizontal panning when
+  zoomed, fit-width mode (no horizontal scrolling when fitted), saved
+  scroll/zoom state, and transient controls: the tab strip and bottom controls
+  are hidden on open, revealed by tapping the center of the page, and hidden
+  again when scrolling. The controls include a page slider for quick
+  navigation. Folding or resizing keeps the content at the viewport center
+  instead of snapping the page to its own center.
 - **Tabs** with a pinned library tab. Open tabs are restored after a restart,
   but the app always starts on the library tab.
 - **Links and references**: embedded PDF links open in the system browser;
@@ -52,9 +54,9 @@ citation links are implemented. Text selection and yellow highlighting are next.
 - **Discovery report** with every scan decision, score and reason codes, plus a
   force-add action and JSON export.
 - **Reader controls** start hidden, are revealed by tapping the center, and hide
-  again on scroll. The zoom control is page-centered and the viewer handles
-  foldable viewport changes by re-centering the page instead of keeping stale
-  pixel offsets.
+  again on scroll. The zoom buttons preserve the content at the viewport
+  center, and foldable viewport changes keep that same content in view instead
+  of snapping the page back to its own center.
 - **Logging** for USB debugging: `adb logcat -s PapyrusDiscovery:D PapyrusMetadata:D PapyrusLinks:D PapyrusReferences:D PapyrusCitations:D PapyrusZoom:D`.
 
 ## Requirements

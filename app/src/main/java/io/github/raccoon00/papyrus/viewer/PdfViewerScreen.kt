@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -66,7 +67,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -76,7 +76,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -95,10 +94,8 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
 @Composable
@@ -168,20 +165,22 @@ private data class ViewSnapshot(
     val panX: Int,
 )
 
-private data class PinchStart(
+private data class PinchSession(
     val zoom: Float,
     val panX: Int,
-    val pageIndex: Int,
-    val offset: Int,
     val centroid: Offset,
     val distance: Float,
-    val aspect: Float,
+    val anchorXFrac: Float,
+    val anchorPage: Int,
+    val anchorYFrac: Float,
 )
 
-private data class VerticalTarget(
-    val pageIndex: Int,
-    val offset: Int,
-)
+private enum class SingleGestureMode {
+    Undecided,
+    HorizontalPan,
+    VerticalScroll,
+    Ignore,
+}
 
 @Composable
 private fun PdfReaderContent(
@@ -203,7 +202,6 @@ private fun PdfReaderContent(
     var panX by rememberSaveable(state.copyId) { mutableIntStateOf(state.initialPanX) }
     var zoom by rememberSaveable(state.copyId) { mutableStateOf(state.initialZoom) }
     var settledZoom by remember(state.copyId) { mutableFloatStateOf(state.initialZoom) }
-    val verticalTargets = remember { MutableStateFlow<VerticalTarget?>(null) }
     var sliderDragging by remember { mutableStateOf(false) }
     var sliderPosition by remember(state.copyId) {
         mutableFloatStateOf((state.initialPage + 1).toFloat())
@@ -216,13 +214,6 @@ private fun PdfReaderContent(
     val currentZoom = rememberUpdatedState(zoom)
     val currentPanX = rememberUpdatedState(panX)
     val scope = rememberCoroutineScope()
-
-    LaunchedEffect(Unit) {
-        verticalTargets.filterNotNull().collect { target ->
-            withFrameNanos { }
-            listState.scrollToItem(target.pageIndex, target.offset)
-        }
-    }
 
     LaunchedEffect(zoom) {
         delay(180)
@@ -331,6 +322,7 @@ private fun PdfReaderContent(
     ) {
         val density = LocalDensity.current
         val outerPadding = 12.dp
+        val pageTopPadding = 12.dp
         val basePageWidth = (maxWidth - outerPadding * 2).coerceAtLeast(120.dp)
         val basePageWidthPx = with(density) { basePageWidth.toPx() }
         val viewportWidthPx = with(density) { maxWidth.toPx() }
@@ -338,27 +330,98 @@ private fun PdfReaderContent(
         val outerPaddingPx = with(density) { outerPadding.toPx() }
         val displayWidth = basePageWidth * zoom
         val contentWidth = displayWidth + outerPadding * 2
+        val pageAspects = state.pageAspectRatios
         val renderWidthPx = with(density) {
             (basePageWidth * settledZoom).toPx()
         }.toInt().coerceIn(240, 2400)
 
-        fun maxPanForWidth(pageWidthPx: Float): Int =
-            (pageWidthPx + outerPaddingPx * 2f - viewportWidthPx)
+        fun maxPanForWidth(
+            pageWidthPx: Float,
+            viewportWidth: Float = viewportWidthPx,
+        ): Int =
+            (pageWidthPx + outerPaddingPx * 2f - viewportWidth)
                 .roundToInt()
                 .coerceAtLeast(0)
 
-        LaunchedEffect(contentWidth) {
-            val maxPan = maxPanForWidth(with(density) { contentWidth.toPx() })
-            if (panX > maxPan) panX = maxPan
+        fun visibleItemAt(y: Float): LazyListItemInfo? {
+            val visible = listState.layoutInfo.visibleItemsInfo
+            if (visible.isEmpty()) return null
+            return visible.firstOrNull { item ->
+                y >= item.offset && y < item.offset + item.size
+            } ?: visible.minByOrNull { item ->
+                abs((item.offset + item.size / 2f) - y)
+            }
         }
-        LaunchedEffect(zoom) {
-            if (zoom <= 1.01f) panX = 0
+
+        fun aspectFor(pageIndex: Int): Float =
+            pageAspects.getOrNull(pageIndex) ?: 1.294f
+
+        // One continuous transform: scale and translate are applied together so
+        // the content point under the finger midpoint never runs away. The page
+        // and page-local anchor are fixed at gesture start; re-reading them from
+        // the lagging scroll position would feed back into the zoom and drift.
+        fun applyAnchoredZoom(
+            session: PinchSession,
+            targetZoom: Float,
+            centroid: Offset,
+        ) {
+            if (targetZoom <= 0f) return
+            val newPageWidth = basePageWidthPx * targetZoom
+            if (newPageWidth <= 1f) return
+
+            val newPan = (outerPaddingPx + session.anchorXFrac * newPageWidth -
+                centroid.x)
+                .roundToInt()
+                .coerceIn(0, maxPanForWidth(newPageWidth))
+            panX = newPan
+
+            val newPageHeight = basePageWidthPx * targetZoom *
+                aspectFor(session.anchorPage)
+            val targetOffset = (
+                session.anchorYFrac * newPageHeight - centroid.y
+                ).roundToInt().coerceAtLeast(0)
+            listState.requestScrollToItem(session.anchorPage, targetOffset)
+
+            if (abs(targetZoom - currentZoom.value) > 0.0001f) {
+                zoom = targetZoom
+            }
+        }
+
+        fun pinchSession(centroid: Offset, distance: Float): PinchSession {
+            val pageWidth = basePageWidthPx * currentZoom.value
+            val anchorX = if (pageWidth > 0f) {
+                ((currentPanX.value + centroid.x - outerPaddingPx) / pageWidth)
+                    .coerceIn(0f, 1f)
+            } else {
+                0.5f
+            }
+            val item = visibleItemAt(centroid.y)
+            val anchorPage = item?.index ?: listState.firstVisibleItemIndex
+            val anchorY = item?.let {
+                ((centroid.y - it.offset) / it.size.toFloat()).coerceIn(0f, 1f)
+            } ?: 0.5f
+            return PinchSession(
+                zoom = currentZoom.value,
+                panX = currentPanX.value,
+                centroid = centroid,
+                distance = distance,
+                anchorXFrac = anchorX,
+                anchorPage = anchorPage,
+                anchorYFrac = anchorY,
+            )
+        }
+
+        LaunchedEffect(displayWidth) {
+            val maxPan = maxPanForWidth(with(density) { displayWidth.toPx() })
+            if (panX > maxPan) panX = maxPan
         }
 
         LaunchedEffect(viewportWidthPx, viewportHeightPx) {
             val firstLayout = lastViewportWidth == 0
-            val widthChanged = lastViewportWidth != 0 && lastViewportWidth != viewportWidthPx.toInt()
-            val heightChanged = lastViewportHeight != 0 && lastViewportHeight != viewportHeightPx.toInt()
+            val widthChanged = lastViewportWidth != 0 &&
+                lastViewportWidth != viewportWidthPx.toInt()
+            val heightChanged = lastViewportHeight != 0 &&
+                lastViewportHeight != viewportHeightPx.toInt()
             Log.d(
                 "PapyrusZoom",
                 "event=layout first=$firstLayout viewport=${viewportWidthPx}x$viewportHeightPx " +
@@ -367,12 +430,26 @@ private fun PdfReaderContent(
                     "widthChanged=$widthChanged heightChanged=$heightChanged",
             )
             val newPageWidth = basePageWidthPx * zoom
-            if (firstLayout && zoom > 1.01f) {
-                // Saved view state stores pan in pixels from a previous viewport
-                // width. On a different fold/orientation that is meaningless;
-                // open a zoomed document centered instead of at a stale edge.
-                panX = maxPanForWidth(newPageWidth) / 2
-            } else if (widthChanged) {
+            if (widthChanged && lastBasePageWidthPx > 0f) {
+                val oldPageWidth = lastBasePageWidthPx * zoom
+                val oldMaxPan = maxPanForWidth(
+                    oldPageWidth,
+                    lastViewportWidth.toFloat(),
+                )
+                val newMaxPan = maxPanForWidth(newPageWidth)
+                panX = if (oldMaxPan > 0) {
+                    // Keep the content that was at the old viewport center in
+                    // view. Do not snap the page to its own center on a fold.
+                    val oldCenterX = (
+                        panX + lastViewportWidth / 2f - outerPaddingPx
+                        ).coerceIn(0f, oldPageWidth)
+                    (outerPaddingPx + oldCenterX * (newPageWidth / oldPageWidth) -
+                        viewportWidthPx / 2f)
+                        .roundToInt()
+                        .coerceIn(0, newMaxPan)
+                } else {
+                    0
+                }
                 val pageIndex = listState.firstVisibleItemIndex
                 val aspect = state.pageAspectRatios.getOrNull(pageIndex) ?: 1.294f
                 val oldPageHeight = lastBasePageWidthPx * zoom * aspect
@@ -382,9 +459,17 @@ private fun PdfReaderContent(
                         listState.firstVisibleItemScrollOffset *
                             (newPageHeight / oldPageHeight)
                         ).roundToInt()
-                    verticalTargets.value = VerticalTarget(pageIndex, newOffset.coerceAtLeast(0))
+                    listState.requestScrollToItem(pageIndex, newOffset.coerceAtLeast(0))
                 }
-                panX = if (zoom > 1.01f) maxPanForWidth(newPageWidth) / 2 else 0
+            } else if (firstLayout) {
+                if (zoom <= 1.01f) {
+                    panX = 0
+                } else {
+                    val maxPan = maxPanForWidth(newPageWidth)
+                    // A saved pixel pan from a different viewport can be out of
+                    // range; fall back to the center instead of an edge.
+                    panX = if (panX > maxPan) maxPan / 2 else panX
+                }
             }
             if (firstLayout || widthChanged) {
                 Log.d(
@@ -401,31 +486,25 @@ private fun PdfReaderContent(
         fun requestZoom(target: Float, focusX: Float, focusY: Float) {
             val coerced = target.coerceIn(1f, 6f)
             if (abs(coerced - zoom) < 0.01f) return
-            val oldPageWidth = basePageWidthPx * zoom
-            val newPageWidth = basePageWidthPx * coerced
-            val aspect = state.pageAspectRatios
-                .getOrNull(listState.firstVisibleItemIndex) ?: 1.294f
-            // Button zoom is deliberately page-centered; do not derive it from
-            // a possibly stale pan position (especially after fold/unfold).
-            val contentX = 0.5f
-            panX = (outerPaddingPx + contentX * newPageWidth - focusX)
-                .roundToInt()
-                .coerceIn(0, maxPanForWidth(newPageWidth))
-            val contentY = ((listState.firstVisibleItemScrollOffset + focusY) /
-                (oldPageWidth * aspect)).coerceIn(0f, 1f)
-            verticalTargets.value = VerticalTarget(
-                pageIndex = listState.firstVisibleItemIndex,
-                offset = (contentY * newPageWidth * aspect - focusY)
-                    .roundToInt()
-                    .coerceAtLeast(0),
-            )
             Log.d(
                 "PapyrusZoom",
                 "event=button target=$coerced oldZoom=$zoom oldPan=${currentPanX.value} " +
-                    "newPan=$panX viewport=${viewportWidthPx}x$viewportHeightPx " +
-                    "page=${listState.firstVisibleItemIndex} offset=${listState.firstVisibleItemScrollOffset}",
+                    "viewport=${viewportWidthPx}x$viewportHeightPx " +
+                    "page=${listState.firstVisibleItemIndex} " +
+                    "offset=${listState.firstVisibleItemScrollOffset}",
             )
-            zoom = coerced
+            val focus = Offset(focusX, focusY)
+            applyAnchoredZoom(
+                session = pinchSession(focus, 1f),
+                targetZoom = coerced,
+                centroid = focus,
+            )
+            Log.d(
+                "PapyrusZoom",
+                "event=button_done zoom=$zoom pan=$panX " +
+                    "page=${listState.firstVisibleItemIndex} " +
+                    "offset=${listState.firstVisibleItemScrollOffset}",
+            )
         }
 
         Box(
@@ -442,100 +521,170 @@ private fun PdfReaderContent(
                         }
                     }
                 }
-                .pointerInput(state.copyId) {
+                .pointerInput(
+                    state.copyId,
+                    basePageWidthPx,
+                    viewportWidthPx,
+                    viewportHeightPx,
+                    outerPaddingPx,
+                    pageAspects,
+                ) {
+                    val touchSlop = viewConfiguration.touchSlop
                     awaitEachGesture {
-                        var pinchStart: PinchStart? = null
-                        var previousCentroid: Offset? = null
-                        var pinchMode = ""
+                        var pinch: PinchSession? = null
+                        var pinchFocus: Offset? = null
+                        var lastPointerIds: List<Long> = emptyList()
+                        var lastSingle: Offset? = null
+                        var singleTravel = Offset.Zero
+                        var singleMode = SingleGestureMode.Undecided
+
+                        fun finishPinch() {
+                            val session = pinch ?: return
+                            pinch = null
+                            val focus = pinchFocus ?: session.centroid
+                            val pageWidth = basePageWidthPx * currentZoom.value
+                            val anchorScreenX = outerPaddingPx - currentPanX.value +
+                                session.anchorXFrac * pageWidth
+                            val anchorItem = listState.layoutInfo.visibleItemsInfo
+                                .firstOrNull { it.index == session.anchorPage }
+                            val anchorScreenY = anchorItem?.let {
+                                it.offset + session.anchorYFrac * it.size
+                            }
+                            val errorX = anchorScreenX - focus.x
+                            val errorY = anchorScreenY?.minus(focus.y)
+                            Log.d(
+                                "PapyrusZoom",
+                                "event=pinch_end zoom=$zoom pan=$panX " +
+                                    "page=${listState.firstVisibleItemIndex} " +
+                                    "offset=${listState.firstVisibleItemScrollOffset} " +
+                                    "focus=$focus anchorPage=${session.anchorPage} " +
+                                    "anchorScreenX=$anchorScreenX anchorScreenY=$anchorScreenY " +
+                                    "errorX=$errorX errorY=$errorY",
+                            )
+                        }
+
                         while (true) {
                             val event = awaitPointerEvent()
                             val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) {
+                                finishPinch()
+                                if (singleMode == SingleGestureMode.HorizontalPan) {
+                                    Log.d(
+                                        "PapyrusZoom",
+                                        "event=pan_end zoom=$zoom pan=$panX " +
+                                            "maxPan=${maxPanForWidth(
+                                                basePageWidthPx * currentZoom.value,
+                                            )}",
+                                    )
+                                }
+                                break
+                            }
+
                             if (pressed.size >= 2) {
+                                if (singleMode == SingleGestureMode.HorizontalPan) {
+                                    Log.d(
+                                        "PapyrusZoom",
+                                        "event=pan_end zoom=$zoom pan=$panX " +
+                                            "reason=pinch",
+                                    )
+                                }
+                                lastSingle = null
+                                singleTravel = Offset.Zero
+                                singleMode = SingleGestureMode.Undecided
+                                val pointerIds = pressed.map { it.id.value }
                                 val first = pressed[0].position
                                 val second = pressed[1].position
                                 val centroid = (first + second) / 2f
                                 val distance = (first - second).getDistance()
-                                if (distance <= 1f) {
-                                    if (event.changes.none { it.pressed }) break
-                                    continue
-                                }
-                                val start = pinchStart ?: PinchStart(
-                                    zoom = currentZoom.value,
-                                    panX = currentPanX.value,
-                                    pageIndex = listState.firstVisibleItemIndex,
-                                    offset = listState.firstVisibleItemScrollOffset,
-                                    centroid = centroid,
-                                    distance = distance,
-                                    aspect = state.pageAspectRatios
-                                        .getOrNull(listState.firstVisibleItemIndex) ?: 1.294f,
-                                ).also {
-                                    pinchStart = it
-                                    Log.d(
-                                        "PapyrusZoom",
-                                        "event=pinch_start zoom=${it.zoom} pan=${it.panX} " +
-                                            "focus=${it.centroid} distance=${it.distance} " +
-                                            "viewport=${viewportWidthPx}x$viewportHeightPx",
-                                    )
-                                }
-                                val scaleDelta = abs(distance / start.distance - 1f)
-                                if (scaleDelta > 0.02f) {
-                                    pinchMode = "center_scale"
-                                    // Zoom around the viewport center. Deliberately ignore
-                                    // centroid movement while scaling; otherwise a natural
-                                    // pinch that also drifts sideways makes the page run away.
-                                    val targetZoom = (start.zoom * distance / start.distance)
-                                        .coerceIn(1f, 6f)
-                                    val oldPageWidth = basePageWidthPx * start.zoom
-                                    val newPageWidth = basePageWidthPx * targetZoom
-                                    if (oldPageWidth > 0f && newPageWidth > 0f) {
-                                        val focusX = viewportWidthPx / 2f
-                                        val focusY = viewportHeightPx / 2f
-                                        val contentX = ((start.panX + focusX - outerPaddingPx) /
-                                            oldPageWidth).coerceIn(0f, 1f)
-                                        panX = (outerPaddingPx + contentX * newPageWidth - focusX)
-                                            .roundToInt()
-                                            .coerceIn(0, maxPanForWidth(newPageWidth))
-                                        val oldPageHeight = oldPageWidth * start.aspect
-                                        val newPageHeight = newPageWidth * start.aspect
-                                        val contentY = ((start.offset + focusY) / oldPageHeight)
-                                            .coerceIn(0f, 1f)
-                                        verticalTargets.value = VerticalTarget(
-                                            pageIndex = start.pageIndex,
-                                            offset = (contentY * newPageHeight - focusY)
-                                                .roundToInt()
-                                                .coerceAtLeast(0),
+                                if (distance > 1f) {
+                                    if (pinch == null) {
+                                        val session = pinchSession(centroid, distance)
+                                        pinch = session
+                                        Log.d(
+                                            "PapyrusZoom",
+                                            "event=pinch_start zoom=${session.zoom} " +
+                                                "pan=${session.panX} focus=${session.centroid} " +
+                                                "distance=${session.distance} " +
+                                                "viewport=${viewportWidthPx}x$viewportHeightPx " +
+                                                "anchorPage=${session.anchorPage} " +
+                                                "anchorX=${session.anchorXFrac} " +
+                                                "anchorY=${session.anchorYFrac}",
                                         )
-                                        if (abs(targetZoom - currentZoom.value) > 0.001f) {
-                                            zoom = targetZoom
+                                    } else if (pointerIds != lastPointerIds) {
+                                        // A finger was replaced; restart the anchor from
+                                        // the current fingers instead of jumping.
+                                        val session = pinchSession(centroid, distance)
+                                        pinch = session
+                                        Log.d(
+                                            "PapyrusZoom",
+                                            "event=pinch_restart zoom=${session.zoom} " +
+                                                "pan=${session.panX} focus=${session.centroid} " +
+                                                "distance=${session.distance} " +
+                                                "anchorPage=${session.anchorPage} " +
+                                                "anchorX=${session.anchorXFrac} " +
+                                                "anchorY=${session.anchorYFrac}",
+                                        )
+                                    } else {
+                                        val session = pinch
+                                        if (session != null && session.distance > 1f) {
+                                            val targetZoom = (
+                                                session.zoom * distance / session.distance
+                                                ).coerceIn(1f, 6f)
+                                            applyAnchoredZoom(session, targetZoom, centroid)
                                         }
                                     }
-                                } else {
-                                    // Two-finger pan without scaling.
-                                    pinchMode = "pan"
-                                    val previous = previousCentroid
-                                    if (previous != null) {
-                                        val pan = centroid - previous
-                                        panX = (currentPanX.value - pan.x.roundToInt())
-                                            .coerceIn(0, maxPanForWidth(basePageWidthPx * currentZoom.value))
-                                        listState.dispatchRawDelta(-pan.y)
-                                    }
                                 }
-                                previousCentroid = centroid
-                                event.changes.forEach { change ->
-                                    if (change.positionChanged()) change.consume()
-                                }
+                                lastPointerIds = pointerIds
+                                pinchFocus = centroid
+                                event.changes.forEach { change -> change.consume() }
                             } else {
-                                if (pinchStart != null) {
-                                    Log.d(
-                                        "PapyrusZoom",
-                                        "event=pinch_end zoom=$zoom pan=$panX " +
-                                            "page=${listState.firstVisibleItemIndex} " +
-                                            "offset=${listState.firstVisibleItemScrollOffset} " +
-                                            "mode=$pinchMode",
-                                    )
+                                val change = pressed[0]
+                                val position = change.position
+                                finishPinch()
+                                lastPointerIds = emptyList()
+                                val previousSingle = lastSingle
+                                if (previousSingle == null) {
+                                    lastSingle = position
+                                } else {
+                                    val delta = position - previousSingle
+                                    when (singleMode) {
+                                        SingleGestureMode.Undecided -> {
+                                            singleTravel += delta
+                                            if (singleTravel.getDistance() > touchSlop) {
+                                                singleMode =
+                                                    if (abs(singleTravel.x) > abs(singleTravel.y)) {
+                                                        if (currentZoom.value > 1.01f) {
+                                                            Log.d(
+                                                                "PapyrusZoom",
+                                                                "event=pan_start zoom=$zoom " +
+                                                                    "pan=$panX",
+                                                            )
+                                                            onHideChrome()
+                                                            SingleGestureMode.HorizontalPan
+                                                        } else {
+                                                            SingleGestureMode.Ignore
+                                                        }
+                                                    } else {
+                                                        SingleGestureMode.VerticalScroll
+                                                    }
+                                            }
+                                        }
+                                        SingleGestureMode.HorizontalPan -> {
+                                            panX = (
+                                                currentPanX.value - delta.x.roundToInt()
+                                                ).coerceIn(
+                                                    0,
+                                                    maxPanForWidth(
+                                                        basePageWidthPx * currentZoom.value,
+                                                    ),
+                                                )
+                                            change.consume()
+                                        }
+                                        SingleGestureMode.VerticalScroll,
+                                        SingleGestureMode.Ignore -> Unit
+                                    }
+                                    lastSingle = position
                                 }
-                                pinchStart = null
-                                previousCentroid = null
                             }
                             if (event.changes.none { it.pressed }) break
                         }
@@ -553,7 +702,10 @@ private fun PdfReaderContent(
                         .requiredWidth(contentWidth)
                         .fillMaxHeight()
                         .offset { IntOffset(-panX, 0) },
-                    contentPadding = PaddingValues(horizontal = outerPadding, vertical = 12.dp),
+                    contentPadding = PaddingValues(
+                        horizontal = outerPadding,
+                        vertical = pageTopPadding,
+                    ),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
