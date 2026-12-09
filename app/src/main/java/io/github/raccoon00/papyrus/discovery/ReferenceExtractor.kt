@@ -125,10 +125,11 @@ class ReferenceExtractor @Inject constructor() {
                 }
                 for (column in columns) {
                     val sorted = column.sortedBy { it.y0 }
+                    val baseX = sorted.minOfOrNull { it.x0 } ?: 0f
                     for (line in sorted) {
                         val text = line.text.collapseWhitespace()
                         if (text.isBlank()) continue
-                        if (isEntryStart(text, numberedStyle)) {
+                        if (isEntryStart(text, numberedStyle, line, baseX)) {
                             flush()
                             currentPage = pageIndex
                             currentText = StringBuilder(text)
@@ -175,13 +176,26 @@ class ReferenceExtractor @Inject constructor() {
             normalized.startsWith("СПИСОКЛИТЕРАТУРЫ")
     }
 
-    private fun isEntryStart(text: String, numberedStyle: Boolean): Boolean {
+    private fun isEntryStart(
+        text: String,
+        numberedStyle: Boolean,
+        line: PdfLine,
+        baseX: Float,
+    ): Boolean {
         if (Regex("""^\s*\[\d+]""").containsMatchIn(text)) return true
         if (Regex("""^\s*\d{1,3}\.\s+""").containsMatchIn(text)) return true
         if (numberedStyle) return false
-        return Regex(
-            """^\s*[A-Z][A-Za-z'’\-]+,\s+([A-Z]\.|[A-Z][a-z]{2,})""",
+        // Author-year reference lists use a hanging indent. Only a line at
+        // the column's left margin can begin a new entry; continuation lines
+        // often also start with an author name and previously split entries.
+        if (line.x0 > baseX + 4f) return false
+        val authorStart = Regex(
+            """^\s*[A-Z][\p{L}'’\-]+(?:[\s-]+[A-Z]?[\p{L}'’\-]+){0,4},\s*([A-Z]\.|(?:19|20)\d{2})""",
         ).containsMatchIn(text)
+        val organizationWithYear = Regex(
+            """^\s*[A-Z][^\n]{2,100},\s*(?:19|20)\d{2}""",
+        ).containsMatchIn(text)
+        return authorStart || organizationWithYear
     }
 
     companion object {

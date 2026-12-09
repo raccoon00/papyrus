@@ -287,6 +287,20 @@ class PaperRepository @Inject constructor(
         if (copy.thumbnailPath != path) copyDao.update(copy.copy(thumbnailPath = path))
     }
 
+    suspend fun refreshAllThumbnails(): Int = withContext(Dispatchers.IO) {
+        var updated = 0
+        copyDao.getAllAvailable().forEach { copy ->
+            val file = File(copy.uri)
+            if (!file.isFile) return@forEach
+            val path = thumbnails.create(copy.id, file.absolutePath) ?: return@forEach
+            if (copy.thumbnailPath != path) {
+                copyDao.update(copy.copy(thumbnailPath = path))
+            }
+            updated++
+        }
+        updated
+    }
+
     suspend fun openCopy(paperId: Long, copyId: Long): Long {
         val now = System.currentTimeMillis()
         paperDao.touchAccessed(paperId, now)

@@ -6,6 +6,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -27,6 +28,7 @@ data class AppSettings(
     val onlineMetadata: Boolean,
     val lastScanAt: Long,
     val hiddenUris: Set<String> = emptySet(),
+    val thumbnailVersion: Int = 0,
 )
 
 @Singleton
@@ -40,6 +42,7 @@ class SettingsRepository @Inject constructor(
     private val onlineMetadataKey = booleanPreferencesKey("online_metadata")
     private val lastScanKey = longPreferencesKey("last_scan_at")
     private val hiddenUrisKey = androidx.datastore.preferences.core.stringSetPreferencesKey("hidden_uris")
+    private val thumbnailVersionKey = intPreferencesKey("thumbnail_version")
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
         AppSettings(
@@ -49,6 +52,7 @@ class SettingsRepository @Inject constructor(
             onlineMetadata = prefs[onlineMetadataKey] ?: true,
             lastScanAt = prefs[lastScanKey] ?: 0L,
             hiddenUris = prefs[hiddenUrisKey] ?: emptySet(),
+            thumbnailVersion = prefs[thumbnailVersionKey] ?: 0,
         )
     }
 
@@ -76,6 +80,10 @@ class SettingsRepository @Inject constructor(
 
     suspend fun setLastScanAt(value: Long) {
         context.settingsDataStore.edit { prefs -> prefs[lastScanKey] = value }
+    }
+
+    suspend fun setThumbnailVersion(value: Int) {
+        context.settingsDataStore.edit { prefs -> prefs[thumbnailVersionKey] = value }
     }
 
     suspend fun hideUris(uris: Collection<String>) {

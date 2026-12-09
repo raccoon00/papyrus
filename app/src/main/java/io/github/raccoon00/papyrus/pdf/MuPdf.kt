@@ -1,6 +1,7 @@
 package io.github.raccoon00.papyrus.pdf
 
 import android.graphics.Bitmap
+import android.util.Log
 import com.artifex.mupdf.fitz.Document
 import com.artifex.mupdf.fitz.Font
 import com.artifex.mupdf.fitz.Link
@@ -14,6 +15,7 @@ import com.artifex.mupdf.fitz.RectI
 import com.artifex.mupdf.fitz.StructuredText
 import com.artifex.mupdf.fitz.StructuredTextWalker
 import com.artifex.mupdf.fitz.android.AndroidDrawDevice
+import kotlin.math.roundToInt
 
 class MuPdfDocument private constructor(
     private val document: Document,
@@ -233,6 +235,172 @@ class MuPdfDocument private constructor(
         } finally {
             page.destroy()
         }
+    }
+
+    fun firstFigureRegion(pageLimit: Int = 8): PdfFigureRegion? = synchronized(lock) {
+        checkOpen()
+        val limit = pageLimit.coerceIn(1, pageCount)
+        for (index in 0 until limit) {
+            val page = document.loadPage(index)
+            try {
+                val bounds = page.getBounds()
+                val width = (bounds.x1 - bounds.x0).coerceAtLeast(1f)
+                val height = (bounds.y1 - bounds.y0).coerceAtLeast(1f)
+                val bitmap = renderPage(index, 720) ?: continue
+                try {
+                    val region = detectFigureRegion(bitmap, pageLines(index), bounds)
+                    Log.d("PapyrusThumbs", "page=$index region=$region")
+                    if (region != null) {
+                        return PdfFigureRegion(index, region)
+                    }
+                } finally {
+                    bitmap.recycle()
+                }
+            } finally {
+                page.destroy()
+            }
+        }
+        null
+    }
+
+    private fun detectFigureRegion(
+        bitmap: Bitmap,
+        lines: List<PdfLine>,
+        bounds: Rect,
+    ): PdfNormalizedRect? {
+        val width = bitmap.width
+        val height = bitmap.height
+        if (width < 80 || height < 80) return null
+        val pageWidth = (bounds.x1 - bounds.x0).coerceAtLeast(1f)
+        val pageHeight = (bounds.y1 - bounds.y0).coerceAtLeast(1f)
+        val pixels = IntArray(width * height)
+        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+        val textMask = BooleanArray(width * height)
+        lines.forEach { line ->
+            val x0 = (((line.x0 - bounds.x0) / pageWidth) * width).toInt()
+                .coerceIn(0, width - 1) - 2
+            val x1 = (((line.x1 - bounds.x0) / pageWidth) * width).toInt()
+                .coerceIn(0, width - 1) + 2
+            val y0 = (((line.y0 - bounds.y0) / pageHeight) * height).toInt()
+                .coerceIn(0, height - 1) - 2
+            val y1 = (((line.y1 - bounds.y0) / pageHeight) * height).toInt()
+                .coerceIn(0, height - 1) + 2
+            for (y in y0.coerceAtLeast(0)..y1.coerceAtMost(height - 1)) {
+                val row = y * width
+                for (x in x0.coerceAtLeast(0)..x1.coerceAtMost(width - 1)) {
+                    textMask[row + x] = true
+                }
+            }
+        }
+
+        val cell = (width / 48).coerceAtLeast(8)
+        val cols = (width + cell - 1) / cell
+        val rows = (height + cell - 1) / cell
+        val ink = IntArray(cols * rows)
+        for (y in 0 until height) {
+            val row = y * width
+            val gridRow = (y / cell) * cols
+            for (x in 0 until width) {
+                if (textMask[row + x]) continue
+                val color = pixels[row + x]
+                val r = (color shr 16) and 0xFF
+                val g = (color shr 8) and 0xFF
+                val b = color and 0xFF
+                if (r < 242 || g < 242 || b < 242) {
+                    ink[gridRow + x / cell]++
+                }
+            }
+        }
+        val active = BooleanArray(cols * rows) { index ->
+            ink[index] >= 2
+        }
+        val visited = BooleanArray(cols * rows)
+        val candidates = ArrayList<Rect>()
+        val queue = ArrayDeque<Int>()
+        for (start in active.indices) {
+            if (!active[start] || visited[start]) continue
+            queue.addLast(start)
+            visited[start] = true
+            var minCol = start % cols
+            var maxCol = minCol
+            var minRow = start / cols
+            var maxRow = minRow
+            var count = 0
+            while (queue.isNotEmpty()) {
+                val current = queue.removeFirst()
+                val c = current % cols
+                val r = current / cols
+                count++
+                minCol = minOf(minCol, c)
+                maxCol = maxOf(maxCol, c)
+                minRow = minOf(minRow, r)
+                maxRow = maxOf(maxRow, r)
+                for (dr in -1..1) {
+                    for (dc in -1..1) {
+                        if (dr == 0 && dc == 0) continue
+                        val nr = r + dr
+                        val nc = c + dc
+                        if (nr !in 0 until rows || nc !in 0 until cols) continue
+                        val next = nr * cols + nc
+                        if (active[next] && !visited[next]) {
+                            visited[next] = true
+                            queue.addLast(next)
+                        }
+                    }
+                }
+            }
+            if (count < 2) continue
+            val rect = Rect(
+                minCol * cell.toFloat(),
+                minRow * cell.toFloat(),
+                ((maxCol + 1) * cell).toFloat(),
+                ((maxRow + 1) * cell).toFloat(),
+            )
+            val w = (rect.x1 - rect.x0) / width
+            val h = (rect.y1 - rect.y0) / height
+            val y0 = rect.y0 / height
+            val y1 = rect.y1 / height
+            val aspect = w / h.coerceAtLeast(0.001f)
+            if (w >= 0.12f && h >= 0.10f && w * h >= 0.05f &&
+                y0 >= 0.07f && y1 <= 0.97f && aspect in 0.15f..6f
+            ) {
+                candidates += rect
+            }
+        }
+        if (candidates.isEmpty()) return null
+        val chosen = candidates.sortedWith(
+            compareBy<Rect> { it.y0 }.thenBy { it.x0 },
+        ).first()
+        val marginX = width * 0.012f
+        val marginY = height * 0.012f
+        return PdfNormalizedRect(
+            x0 = ((chosen.x0 - marginX) / width).coerceIn(0f, 1f),
+            y0 = ((chosen.y0 - marginY) / height).coerceIn(0f, 1f),
+            x1 = ((chosen.x1 + marginX) / width).coerceIn(0f, 1f),
+            y1 = ((chosen.y1 + marginY) / height).coerceIn(0f, 1f),
+        )
+    }
+
+    fun renderRegion(
+        pageIndex: Int,
+        region: PdfNormalizedRect,
+        targetWidthPx: Int,
+    ): Bitmap? = synchronized(lock) {
+        val fraction = (region.x1 - region.x0).coerceAtLeast(0.05f)
+        val pageWidth = (targetWidthPx / fraction).roundToInt().coerceIn(600, 2400)
+        val full = renderPage(pageIndex, pageWidth) ?: return null
+        val x = (region.x0 * full.width).roundToInt().coerceIn(0, full.width - 1)
+        val y = (region.y0 * full.height).roundToInt().coerceIn(0, full.height - 1)
+        val w = ((region.x1 - region.x0) * full.width).roundToInt()
+            .coerceIn(1, full.width - x)
+        val h = ((region.y1 - region.y0) * full.height).roundToInt()
+            .coerceIn(1, full.height - y)
+        if (x == 0 && y == 0 && w == full.width && h == full.height) {
+            return full
+        }
+        val cropped = Bitmap.createBitmap(full, x, y, w, h)
+        full.recycle()
+        cropped
     }
 
     fun pageHighlights(index: Int): List<PdfHighlight> = synchronized(lock) {

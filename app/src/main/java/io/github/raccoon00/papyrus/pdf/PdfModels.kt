@@ -84,4 +84,9 @@ data class PdfHighlight(
     val rects: List<PdfNormalizedRect>,
 )
 
+data class PdfFigureRegion(
+    val pageIndex: Int,
+    val rect: PdfNormalizedRect,
+)
+
 class PdfAnalysisException(message: String, cause: Throwable? = null) : Exception(message, cause)

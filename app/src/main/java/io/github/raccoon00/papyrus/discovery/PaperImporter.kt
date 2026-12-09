@@ -27,6 +27,17 @@ class PaperImporter @Inject constructor(
         scanner.forceAdd(target, requireStorageAccess = false)
     }
 
+    suspend fun importFile(source: File, displayName: String): AddResult? =
+        withContext(Dispatchers.IO) {
+            val safeName = displayName.replace(Regex("[^\\p{L}\\p{N}._ -]"), "_").take(120)
+            val dir = File(context.filesDir, "imports").apply { mkdirs() }
+            val target = File(dir, "${System.currentTimeMillis()}-$safeName")
+            runCatching { source.copyTo(target, overwrite = true) }
+                .onFailure { return@withContext null }
+            source.delete()
+            scanner.forceAdd(target, requireStorageAccess = false)
+        }
+
     private fun openInput(uri: Uri): java.io.InputStream? {
         return if (uri.scheme.equals("file", ignoreCase = true)) {
             uri.path?.let { path -> runCatching { File(path).inputStream() }.getOrNull() }

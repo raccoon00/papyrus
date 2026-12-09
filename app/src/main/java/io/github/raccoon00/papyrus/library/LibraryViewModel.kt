@@ -7,10 +7,12 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import io.github.raccoon00.papyrus.core.AllFilesAccess
 import io.github.raccoon00.papyrus.core.db.ScannedFileEntity
+import io.github.raccoon00.papyrus.core.settings.SettingsRepository
 import io.github.raccoon00.papyrus.core.util.normalizeForSearch
 import io.github.raccoon00.papyrus.data.AddResult
 import io.github.raccoon00.papyrus.data.LibraryPaper
 import io.github.raccoon00.papyrus.data.PaperRepository
+import io.github.raccoon00.papyrus.data.ThumbnailStore
 import io.github.raccoon00.papyrus.discovery.DiscoveryProgress
 import io.github.raccoon00.papyrus.discovery.PaperImporter
 import io.github.raccoon00.papyrus.discovery.PaperScanner
@@ -43,6 +45,7 @@ class LibraryViewModel @Inject constructor(
     private val importer: PaperImporter,
     private val access: AllFilesAccess,
     private val metadataScheduler: MetadataScheduler,
+    private val settings: SettingsRepository,
 ) : ViewModel() {
     private val query = MutableStateFlow("")
     private val accessState = MutableStateFlow(access.hasAccess())
@@ -52,6 +55,7 @@ class LibraryViewModel @Inject constructor(
     val imported = _imported.asSharedFlow()
     private var scanJob: Job? = null
     private var launchScanStarted = false
+    private var thumbnailRefreshStarted = false
 
     val state: StateFlow<LibraryUiState> = combine(
         repository.library,
@@ -92,6 +96,7 @@ class LibraryViewModel @Inject constructor(
             launchScanStarted = true
             scan(force = false)
         }
+        refreshThumbnailsIfNeeded()
     }
 
     fun onPermissionMayHaveChanged() {
@@ -99,6 +104,20 @@ class LibraryViewModel @Inject constructor(
         if (accessState.value && !launchScanStarted) {
             launchScanStarted = true
             scan(force = false)
+        }
+        refreshThumbnailsIfNeeded()
+    }
+
+    private fun refreshThumbnailsIfNeeded() {
+        if (thumbnailRefreshStarted) return
+        if (!accessState.value) return
+        thumbnailRefreshStarted = true
+        viewModelScope.launch {
+            val current = settings.current().thumbnailVersion
+            if (current >= ThumbnailStore.VERSION) return@launch
+            val updated = repository.refreshAllThumbnails()
+            settings.setThumbnailVersion(ThumbnailStore.VERSION)
+            _events.emit("Updated previews for $updated document(s)")
         }
     }
 

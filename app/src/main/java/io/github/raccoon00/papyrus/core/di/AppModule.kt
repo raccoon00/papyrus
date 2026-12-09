@@ -31,6 +31,7 @@ object AppModule {
             PapyrusDatabase.MIGRATION_2_3,
             PapyrusDatabase.MIGRATION_3_4,
             PapyrusDatabase.MIGRATION_4_5,
+            PapyrusDatabase.MIGRATION_5_6,
         )
             .fallbackToDestructiveMigration()
             .build()

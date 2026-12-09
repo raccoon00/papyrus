@@ -88,6 +88,9 @@ interface PaperCopyDao {
     @Query("SELECT * FROM paper_copies WHERE paperId = :paperId ORDER BY discoveredAt ASC")
     fun observeForPaper(paperId: Long): Flow<List<PaperCopyEntity>>
 
+    @Query("SELECT * FROM paper_copies WHERE available = 1")
+    suspend fun getAllAvailable(): List<PaperCopyEntity>
+
     @Query("UPDATE paper_copies SET lastSeenAt = :now, sizeBytes = :size, lastModified = :modified, available = 1 WHERE id = :id")
     suspend fun markSeen(id: Long, now: Long, size: Long, modified: Long)
 

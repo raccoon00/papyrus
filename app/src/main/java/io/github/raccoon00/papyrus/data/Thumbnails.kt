@@ -21,12 +21,18 @@ class ThumbnailStore @Inject constructor(
         runCatching {
             val document = MuPdfDocument.open(pdfPath)
             try {
-                val bitmap = document.renderPage(0, 360)
-                val target = File(dir, "copy_$copyId.jpg")
+                val figure = document.firstFigureRegion()
+                val rendered = figure?.let {
+                    document.renderRegion(it.pageIndex, it.rect, 512)
+                } ?: document.renderPage(0, 360)
+                val bitmap = scaleToFit(rendered, 512)
+                if (bitmap !== rendered) rendered.recycle()
+                val target = File(dir, "copy_${copyId}_v$VERSION.jpg")
                 target.outputStream().use { out ->
                     bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
                 }
                 bitmap.recycle()
+                File(dir, "copy_$copyId.jpg").delete()
                 target.absolutePath
             } finally {
                 document.close()
@@ -61,5 +67,9 @@ class ThumbnailStore @Inject constructor(
             (bitmap.height * ratio).toInt().coerceAtLeast(1),
             true,
         )
+    }
+
+    companion object {
+        const val VERSION = 3
     }
 }

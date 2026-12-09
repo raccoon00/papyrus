@@ -95,6 +95,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import io.github.raccoon00.papyrus.core.db.PaperReferenceEntity
 import io.github.raccoon00.papyrus.core.db.ReferenceRects
 import io.github.raccoon00.papyrus.data.LocalReferenceMatch
+import io.github.raccoon00.papyrus.metadata.ReferenceOnlineResult
 import io.github.raccoon00.papyrus.pdf.PdfChar
 import io.github.raccoon00.papyrus.pdf.PdfHighlight
 import io.github.raccoon00.papyrus.pdf.PdfNormalizedRect
@@ -1032,7 +1033,6 @@ private fun PdfReaderContent(
     selectedCitationGroup?.let { group ->
         CitationGroupDialog(
             group = group,
-            references = references,
             onDismiss = { selectedCitationGroup = null },
             onSelect = { reference ->
                 selectedCitationGroup = null
@@ -1050,6 +1050,10 @@ private fun PdfReaderContent(
             onOpenLocal = { match ->
                 selectedReference = null
                 onOpenLocalPaper(match.paperId, match.copyId)
+            },
+            onOpenDownloaded = { paperId, copyId ->
+                selectedReference = null
+                onOpenLocalPaper(paperId, copyId)
             },
             onSearchScholar = { searchScholar(reference) },
             onOpenUrl = ::openUri,
@@ -1287,10 +1291,7 @@ private fun PdfPage(
         }
 
         citationGroups.forEach { group ->
-            val targets = group.numbers.mapNotNull { number ->
-                references.firstOrNull { it.citationNumber == number }
-            }
-            if (targets.isEmpty()) return@forEach
+            if (group.references.isEmpty()) return@forEach
             group.rects.forEach { rect ->
                 Box(
                     modifier = Modifier
@@ -1301,11 +1302,11 @@ private fun PdfPage(
                             height = (height * (rect.y1 - rect.y0)).coerceAtLeast(1.dp),
                         )
                         .semantics {
-                            contentDescription = "Citation ${group.numbers.joinToString(",") { "[$it]" }}"
+                            contentDescription = "Citation ${group.label}"
                         }
                         .clickable {
-                            if (targets.size == 1) {
-                                onReferenceClick(targets.first())
+                            if (group.references.size == 1) {
+                                onReferenceClick(group.references.first())
                             } else {
                                 onCitationClick(group)
                             }
@@ -1351,13 +1352,10 @@ private fun PdfPage(
 @Composable
 private fun CitationGroupDialog(
     group: CitationGroup,
-    references: List<PaperReferenceEntity>,
     onDismiss: () -> Unit,
     onSelect: (PaperReferenceEntity) -> Unit,
 ) {
-    val choices = group.numbers.mapNotNull { number ->
-        references.firstOrNull { it.citationNumber == number }
-    }.distinctBy { it.id }
+    val choices = group.references.distinctBy { it.id }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Citations") },
@@ -1373,7 +1371,10 @@ private fun CitationGroupDialog(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            "[${reference.citationNumber}] ${reference.rawText}",
+                            buildString {
+                                reference.citationNumber?.let { append("[$it] ") }
+                                append(reference.rawText)
+                            },
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -1391,15 +1392,28 @@ private fun ReferenceDialog(
     excludePaperId: Long?,
     onDismiss: () -> Unit,
     onOpenLocal: (LocalReferenceMatch) -> Unit,
+    onOpenDownloaded: (Long, Long) -> Unit,
     onSearchScholar: () -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
     var localMatch by remember(reference.id) { mutableStateOf<LocalReferenceMatch?>(null) }
     var checked by remember(reference.id) { mutableStateOf(false) }
+    var onlineMatch by remember(reference.id) { mutableStateOf<ReferenceOnlineResult?>(null) }
+    var onlineChecked by remember(reference.id) { mutableStateOf(false) }
+    var searchingOnline by remember(reference.id) { mutableStateOf(false) }
+    var downloading by remember(reference.id) { mutableStateOf(false) }
     LaunchedEffect(reference.id) {
         localMatch = viewModel.findLocalMatch(reference, excludePaperId)
         checked = true
+        if (localMatch == null) {
+            searchingOnline = true
+            onlineMatch = viewModel.findOnlineMatch(reference)
+            searchingOnline = false
+            onlineChecked = true
+        }
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1410,18 +1424,6 @@ private fun ReferenceDialog(
                     .heightIn(max = 420.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
-                Text(
-                    reference.rawText,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                reference.doi?.let {
-                    Text(
-                        "DOI: $it",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                }
                 if (checked) {
                     val match = localMatch
                     if (match != null) {
@@ -1442,6 +1444,85 @@ private fun ReferenceDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 10.dp),
                         )
+                        when {
+                            searchingOnline -> {
+                                Text(
+                                    "Searching for an open-access copy…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 6.dp),
+                                )
+                            }
+                            onlineChecked -> {
+                                val online = onlineMatch
+                                if (online == null) {
+                                    Text(
+                                        "No open-access copy found online.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(top = 6.dp),
+                                    )
+                                } else {
+                                    Text(
+                                        "Online: ${online.title ?: reference.title ?: "match"} " +
+                                            "(${online.source})",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(top = 6.dp),
+                                    )
+                                    online.doi?.let { doi ->
+                                        Text(
+                                            "DOI: $doi",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    if (online.pdfUrl != null) {
+                                        TextButton(
+                                            enabled = !downloading,
+                                            onClick = {
+                                                downloading = true
+                                                scope.launch {
+                                                    val result = viewModel.downloadReference(
+                                                        reference,
+                                                        online,
+                                                    )
+                                                    downloading = false
+                                                    if (result != null) {
+                                                        onDismiss()
+                                                        onOpenDownloaded(
+                                                            result.paperId,
+                                                            result.copyId,
+                                                        )
+                                                    } else {
+                                                        Toast.makeText(
+                                                            context,
+                                                            "Could not download the PDF",
+                                                            Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                    }
+                                                }
+                                            },
+                                        ) {
+                                            Text(
+                                                if (downloading) "Downloading…" else "Download and open",
+                                            )
+                                        }
+                                    } else {
+                                        Text(
+                                            "No open-access PDF found.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    online.landingUrl?.let { landing ->
+                                        TextButton(onClick = { onOpenUrl(landing) }) {
+                                            Text("Open online record")
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 } else {
                     Text(
@@ -1463,6 +1544,19 @@ private fun ReferenceDialog(
                     clipboard.setText(AnnotatedString(reference.rawText))
                 }) {
                     Text("Copy reference")
+                }
+
+                Text(
+                    reference.rawText,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                reference.doi?.let {
+                    Text(
+                        "DOI: $it",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
                 }
             }
         },
