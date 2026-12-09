@@ -54,10 +54,12 @@ citation links, text selection and yellow PDF highlighting are implemented.
 - **Discovery report** with every scan decision, score and reason codes, plus a
   force-add action and JSON export.
 - **Text selection and highlighting**: long-press a word to start a selection,
-  drag to extend it, then choose **Highlight** or **Copy**. Highlights are
-  yellow PDF annotations written into the original file, so they survive
-  restarts and appear in other PDF readers. Tapping outside the selection
-  cancels it. Selection is currently single-page.
+  drag to extend it by whole words, then choose **Highlight** or **Copy**. A
+  magnifier above the finger shows the text and selection underneath it. The
+  page stays fixed during a selection drag. Highlights are yellow PDF
+  annotations written into the original file, so they survive restarts and
+  appear in other PDF readers. Tapping outside the selection cancels it.
+  Selection is currently single-page.
 - **Reader controls** start hidden, are revealed by tapping the center, and hide
   again on scroll. The zoom buttons preserve the content at the viewport
   center, and foldable viewport changes keep that same content in view instead

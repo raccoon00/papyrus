@@ -8,6 +8,7 @@ import android.util.Log
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -34,6 +35,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListItemInfo
+import androidx.compose.foundation.magnifier
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -83,6 +85,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -753,49 +756,62 @@ private fun PdfReaderContent(
                                 val position = change.position
                                 finishPinch()
                                 lastPointerIds = emptyList()
-                                val previousSingle = lastSingle
-                                if (previousSingle == null) {
+                                if (selectionState.selection != null) {
+                                    // Text selection owns this gesture. Keep the
+                                    // page fixed while the selection page handler
+                                    // consumes the drag deltas.
+                                    singleMode = SingleGestureMode.Ignore
                                     lastSingle = position
                                 } else {
-                                    val delta = position - previousSingle
-                                    when (singleMode) {
-                                        SingleGestureMode.Undecided -> {
-                                            singleTravel += delta
-                                            if (singleTravel.getDistance() > touchSlop) {
-                                                singleMode =
-                                                    if (abs(singleTravel.x) > abs(singleTravel.y)) {
-                                                        if (currentZoom.value > 1.01f) {
-                                                            Log.d(
-                                                                "PapyrusZoom",
-                                                                "event=pan_start zoom=$zoom " +
-                                                                    "pan=$panX",
-                                                            )
-                                                            selectionState.clear()
-                                                            onHideChrome()
-                                                            SingleGestureMode.HorizontalPan
+                                    val previousSingle = lastSingle
+                                    if (previousSingle == null) {
+                                        lastSingle = position
+                                    } else {
+                                        val delta = position - previousSingle
+                                        when (singleMode) {
+                                            SingleGestureMode.Undecided -> {
+                                                singleTravel += delta
+                                                if (singleTravel.getDistance() > touchSlop) {
+                                                    singleMode =
+                                                        if (abs(singleTravel.x) >
+                                                            abs(singleTravel.y)
+                                                        ) {
+                                                            if (currentZoom.value > 1.01f) {
+                                                                Log.d(
+                                                                    "PapyrusZoom",
+                                                                    "event=pan_start zoom=$zoom " +
+                                                                        "pan=$panX",
+                                                                )
+                                                                onHideChrome()
+                                                                SingleGestureMode.HorizontalPan
+                                                            } else {
+                                                                SingleGestureMode.Ignore
+                                                            }
                                                         } else {
-                                                            SingleGestureMode.Ignore
+                                                            SingleGestureMode.VerticalScroll
                                                         }
-                                                    } else {
-                                                        SingleGestureMode.VerticalScroll
-                                                    }
+                                                }
                                             }
+                                            SingleGestureMode.HorizontalPan -> {
+                                                if (!change.isConsumed) {
+                                                    panX = (
+                                                        currentPanX.value -
+                                                            delta.x.roundToInt()
+                                                        ).coerceIn(
+                                                            0,
+                                                            maxPanForWidth(
+                                                                basePageWidthPx *
+                                                                    currentZoom.value,
+                                                            ),
+                                                        )
+                                                    change.consume()
+                                                }
+                                            }
+                                            SingleGestureMode.VerticalScroll,
+                                            SingleGestureMode.Ignore -> Unit
                                         }
-                                        SingleGestureMode.HorizontalPan -> {
-                                            panX = (
-                                                currentPanX.value - delta.x.roundToInt()
-                                                ).coerceIn(
-                                                    0,
-                                                    maxPanForWidth(
-                                                        basePageWidthPx * currentZoom.value,
-                                                    ),
-                                                )
-                                            change.consume()
-                                        }
-                                        SingleGestureMode.VerticalScroll,
-                                        SingleGestureMode.Ignore -> Unit
+                                        lastSingle = position
                                     }
-                                    lastSingle = position
                                 }
                             }
                             if (event.changes.none { it.pressed }) break
@@ -1031,6 +1047,7 @@ private fun PdfReaderContent(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PdfPage(
     index: Int,
@@ -1053,7 +1070,23 @@ private fun PdfPage(
     var citationGroups by remember(index) { mutableStateOf<List<CitationGroup>>(emptyList()) }
     var chars by remember(index) { mutableStateOf<List<PdfChar>>(emptyList()) }
     var anchorWord by remember(index) { mutableStateOf<IntRange?>(null) }
+    var selectionFinger by remember(index) { mutableStateOf<Offset?>(null) }
     val referencePages = remember(references) { references.map { it.pageIndex }.toSet() }
+    val selectionActive = selectionState.selection != null
+    LaunchedEffect(selectionActive) {
+        if (!selectionActive) selectionFinger = null
+    }
+    val magnifierModifier = if (selectionFinger != null) {
+        Modifier.magnifier(
+            sourceCenter = { selectionFinger ?: Offset.Zero },
+            zoom = 1.75f,
+            size = DpSize(150.dp, 90.dp),
+            cornerRadius = 20.dp,
+            elevation = 4.dp,
+        )
+    } else {
+        Modifier
+    }
     LaunchedEffect(index, renderWidthPx, annotationRevision) {
         val rendered = viewModel.renderPage(index, renderWidthPx)
         bitmap = rendered?.asImageBitmap()
@@ -1089,6 +1122,7 @@ private fun PdfPage(
                         if (hit < 0) return@detectDragGesturesAfterLongPress
                         val word = wordRangeAt(chars, hit)
                         anchorWord = word
+                        selectionFinger = offset
                         Log.d(
                             "PapyrusSelection",
                             "start page=$index hit=$hit word=${word.first}-${word.last} " +
@@ -1100,18 +1134,31 @@ private fun PdfPage(
                     onDrag = { change, _ ->
                         if (chars.isEmpty()) return@detectDragGesturesAfterLongPress
                         val anchor = anchorWord ?: return@detectDragGesturesAfterLongPress
+                        selectionFinger = change.position
                         val x = change.position.x / size.width.coerceAtLeast(1)
                         val y = change.position.y / size.height.coerceAtLeast(1)
                         val hit = charIndexAt(chars, x, y)
                         if (hit < 0) return@detectDragGesturesAfterLongPress
-                        val range = minOf(anchor.first, hit)..maxOf(anchor.last, hit)
+                        val currentWord = wordRangeAt(chars, hit)
+                        val range = minOf(anchor.first, currentWord.first)..
+                            maxOf(anchor.last, currentWord.last)
+                        Log.d(
+                            "PapyrusSelection",
+                            "drag word=${currentWord.first}-${currentWord.last} " +
+                                "range=${range.first}-${range.last}",
+                        )
                         buildSelection(index, chars, range)?.let(selectionState::update)
                         change.consume()
                     },
-                    onDragEnd = {},
-                    onDragCancel = {},
+                    onDragEnd = {
+                        selectionFinger = null
+                    },
+                    onDragCancel = {
+                        selectionFinger = null
+                    },
                 )
-            },
+            }
+            .then(magnifierModifier),
         contentAlignment = Alignment.Center,
     ) {
         val image = bitmap
