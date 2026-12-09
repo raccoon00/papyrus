@@ -5,8 +5,12 @@ import com.artifex.mupdf.fitz.Document
 import com.artifex.mupdf.fitz.Font
 import com.artifex.mupdf.fitz.Link
 import com.artifex.mupdf.fitz.Matrix
+import com.artifex.mupdf.fitz.PDFAnnotation
+import com.artifex.mupdf.fitz.PDFDocument
+import com.artifex.mupdf.fitz.PDFPage
 import com.artifex.mupdf.fitz.Quad
 import com.artifex.mupdf.fitz.Rect
+import com.artifex.mupdf.fitz.RectI
 import com.artifex.mupdf.fitz.StructuredText
 import com.artifex.mupdf.fitz.StructuredTextWalker
 import com.artifex.mupdf.fitz.android.AndroidDrawDevice
@@ -14,6 +18,7 @@ import com.artifex.mupdf.fitz.android.AndroidDrawDevice
 class MuPdfDocument private constructor(
     private val document: Document,
     val pageCount: Int,
+    val path: String,
 ) : AutoCloseable {
     private val lock = Any()
     private var closed = false
@@ -52,7 +57,22 @@ class MuPdfDocument private constructor(
         require(targetWidthPx > 0)
         val page = document.loadPage(index)
         try {
-            AndroidDrawDevice.drawPageFitWidth(page, targetWidthPx)
+            val matrix = AndroidDrawDevice.fitPageWidth(page, targetWidthPx)
+            val bounds = RectI(page.getBounds().transform(matrix))
+            val bitmap = Bitmap.createBitmap(
+                bounds.x1 - bounds.x0,
+                bounds.y1 - bounds.y0,
+                Bitmap.Config.ARGB_8888,
+            )
+            val device = AndroidDrawDevice(bitmap, bounds.x0, bounds.y0)
+            try {
+                page.runPageContents(device, matrix, null)
+                page.runPageAnnots(device, matrix, null)
+            } finally {
+                device.close()
+                device.destroy()
+            }
+            bitmap
         } finally {
             page.destroy()
         }
@@ -149,6 +169,72 @@ class MuPdfDocument private constructor(
         }
     }
 
+    fun pageChars(index: Int): List<PdfChar> = synchronized(lock) {
+        checkOpen()
+        val page = document.loadPage(index)
+        try {
+            val bounds = page.getBounds()
+            val structured = page.toStructuredText("preserve-whitespace")
+            try {
+                val walker = CharWalker(bounds)
+                structured.walk(walker)
+                walker.chars
+            } finally {
+                structured.destroy()
+            }
+        } finally {
+            page.destroy()
+        }
+    }
+
+    /**
+     * Adds a yellow highlight annotation and saves the PDF incrementally.
+     * Rects are normalized page coordinates with a top-left origin.
+     */
+    fun addHighlight(
+        index: Int,
+        rects: List<PdfNormalizedRect>,
+        text: String?,
+    ): Boolean = synchronized(lock) {
+        checkOpen()
+        if (rects.isEmpty()) return false
+        val pdf = document as? PDFDocument ?: return false
+        val page = pdf.loadPage(index)
+        try {
+            val pdfPage = page as? PDFPage ?: return false
+            val bounds = page.getBounds()
+            val width = (bounds.x1 - bounds.x0).coerceAtLeast(1f)
+            val height = (bounds.y1 - bounds.y0).coerceAtLeast(1f)
+            val annotation = pdfPage.createAnnotation(PDFAnnotation.TYPE_HIGHLIGHT)
+            try {
+                rects.forEach { rect ->
+                    val x0 = bounds.x0 + rect.x0 * width
+                    val x1 = bounds.x0 + rect.x1 * width
+                    val y0 = bounds.y0 + rect.y0 * height
+                    val y1 = bounds.y0 + rect.y1 * height
+                    if (x1 <= x0 || y1 <= y0) return@forEach
+                    val quad = Quad(Rect(x0, y0, x1, y1))
+                    if (quad.isValid() && !quad.isInfinite()) {
+                        annotation.addQuadPoint(quad)
+                    }
+                }
+                if (annotation.getQuadPointCount() == 0) return false
+                annotation.setColor(floatArrayOf(1f, 1f, 0f))
+                annotation.setOpacity(0.45f)
+                annotation.setAuthor("Papyrus")
+                text?.takeIf { it.isNotBlank() }?.let { annotation.setContents(it) }
+                annotation.update()
+                pdfPage.update()
+                pdf.save(path, "incremental")
+                !pdf.hasUnsavedChanges()
+            } finally {
+                annotation.destroy()
+            }
+        } finally {
+            page.destroy()
+        }
+    }
+
     override fun close() {
         synchronized(lock) {
             if (closed) return
@@ -226,6 +312,82 @@ class MuPdfDocument private constructor(
         override fun onVector(bbox: Rect, info: StructuredTextWalker.VectorInfo, argb: Int) = Unit
     }
 
+    private class CharWalker(
+        private val bounds: Rect,
+    ) : StructuredTextWalker {
+        private val width = (bounds.x1 - bounds.x0).coerceAtLeast(1f)
+        private val height = (bounds.y1 - bounds.y0).coerceAtLeast(1f)
+        private var lineIndex = 0
+        val chars = ArrayList<PdfChar>()
+
+        override fun onImageBlock(bbox: Rect, transform: Matrix, image: com.artifex.mupdf.fitz.Image) = Unit
+
+        override fun beginTextBlock(bbox: Rect, flags: Int) = Unit
+
+        override fun endTextBlock() = Unit
+
+        override fun beginLine(bbox: Rect, wmode: Int, dir: com.artifex.mupdf.fitz.Point) {
+            lineIndex++
+        }
+
+        override fun endLine() = Unit
+
+        override fun onChar(
+            c: Int,
+            origin: com.artifex.mupdf.fitz.Point,
+            font: Font,
+            size: Float,
+            q: Quad,
+            argb: Int,
+            flags: Int,
+            bidi: Int,
+        ) {
+            if (c < 0 || !Character.isValidCodePoint(c)) return
+            val text = String(Character.toChars(c))
+            val rect = q.toRect().takeIf { it.isValid() && !it.isInfinite() }
+                ?: run {
+                    val fallbackSize = size.coerceAtLeast(1f)
+                    Rect(
+                        origin.x,
+                        origin.y - fallbackSize,
+                        origin.x + fallbackSize * 0.35f,
+                        origin.y,
+                    )
+                }
+            if (rect.x1 <= rect.x0) return
+            val normalized = PdfNormalizedRect(
+                x0 = ((rect.x0 - bounds.x0) / width).coerceIn(0f, 1f),
+                y0 = ((rect.y0 - bounds.y0) / height).coerceIn(0f, 1f),
+                x1 = ((rect.x1 - bounds.x0) / width).coerceIn(0f, 1f),
+                y1 = ((rect.y1 - bounds.y0) / height).coerceIn(0f, 1f),
+            )
+            if (normalized.x1 <= normalized.x0 || normalized.y1 <= normalized.y0) return
+            chars += PdfChar(
+                text = text,
+                rect = normalized,
+                quad = PdfQuad(
+                    ulx = q.ul_x,
+                    uly = q.ul_y,
+                    urx = q.ur_x,
+                    ury = q.ur_y,
+                    llx = q.ll_x,
+                    lly = q.ll_y,
+                    lrx = q.lr_x,
+                    lry = q.lr_y,
+                ),
+                lineIndex = lineIndex,
+                charIndex = chars.size,
+                isWhitespace = text.isBlank(),
+            )
+        }
+
+        override fun beginStruct(standard: String, raw: String, index: Int) = Unit
+
+        override fun endStruct() = Unit
+
+        override fun onVector(bbox: Rect, info: StructuredTextWalker.VectorInfo, argb: Int) = Unit
+    }
+
     companion object {
         fun open(path: String): MuPdfDocument {
             val document = try {
@@ -240,9 +402,9 @@ class MuPdfDocument private constructor(
             val count = document.countPages()
             if (count <= 0) {
                 document.destroy()
-                throw PdfAnalysisException("PDF has no pages")
+                throw PdfAnalysisException("No pages in this PDF")
             }
-            return MuPdfDocument(document, count)
+            return MuPdfDocument(document, count, path)
         }
     }
 }

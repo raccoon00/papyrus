@@ -7,8 +7,8 @@ titles/authors/keywords, remembers duplicate copies, and keeps reading state and
 tabs between launches.
 
 **Status:** library, discovery, metadata enrichment, duplicate handling, viewer,
-tabs, immersive reader controls, PDF links, reference pop-ups and in-text
-citation links are implemented. Text selection and yellow highlighting are next.
+tabs, immersive reader controls, PDF links, reference pop-ups, in-text
+citation links, text selection and yellow PDF highlighting are implemented.
 
 ![Library](docs/screenshots/library.png)
 ![Reader](docs/screenshots/reader.png)
@@ -53,11 +53,17 @@ citation links are implemented. Text selection and yellow highlighting are next.
   the individual references.
 - **Discovery report** with every scan decision, score and reason codes, plus a
   force-add action and JSON export.
+- **Text selection and highlighting**: long-press a word to start a selection,
+  drag to extend it, then choose **Highlight** or **Copy**. Highlights are
+  yellow PDF annotations written into the original file, so they survive
+  restarts and appear in other PDF readers. Tapping outside the selection
+  cancels it. Selection is currently single-page.
 - **Reader controls** start hidden, are revealed by tapping the center, and hide
   again on scroll. The zoom buttons preserve the content at the viewport
   center, and foldable viewport changes keep that same content in view instead
-  of snapping the page back to its own center.
-- **Logging** for USB debugging: `adb logcat -s PapyrusDiscovery:D PapyrusMetadata:D PapyrusLinks:D PapyrusReferences:D PapyrusCitations:D PapyrusZoom:D`.
+  of snapping the page back to its own center. Tab strip and bottom controls
+  are fully opaque.
+- **Logging** for USB debugging: `adb logcat -s PapyrusDiscovery:D PapyrusMetadata:D PapyrusLinks:D PapyrusReferences:D PapyrusCitations:D PapyrusZoom:D PapyrusSelection:D PapyrusHighlights:D`.
 
 ## Requirements
 
@@ -185,8 +191,9 @@ app/src/main/java/io/github/raccoon00/papyrus/
 
 ## Known limitations / next milestone
 
-- Yellow text selection and highlighting that modifies the original PDF. The
-  current links/references milestone is complete.
+- Text selection is single-page and does not auto-scroll while dragging past
+  the viewport. Highlighting has no undo or delete UI yet, and scanned PDFs
+  without a text layer cannot be selected until OCR produces one.
 - Optional online enrichment of reference entries; the current version parses
   references from the PDF itself.
 - Automatic move/rename into a managed paper directory and zip/share.

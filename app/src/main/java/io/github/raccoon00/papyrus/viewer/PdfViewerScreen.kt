@@ -7,10 +7,12 @@ import android.content.Intent
 import android.util.Log
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -72,6 +74,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -88,6 +91,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import io.github.raccoon00.papyrus.core.db.PaperReferenceEntity
 import io.github.raccoon00.papyrus.core.db.ReferenceRects
 import io.github.raccoon00.papyrus.data.LocalReferenceMatch
+import io.github.raccoon00.papyrus.pdf.PdfChar
 import io.github.raccoon00.papyrus.pdf.PdfNormalizedRect
 import io.github.raccoon00.papyrus.pdf.PdfPageLink
 import java.util.Locale
@@ -182,6 +186,92 @@ private enum class SingleGestureMode {
     Ignore,
 }
 
+private val SelectionColor = Color(0x552196F3)
+
+private data class PdfSelection(
+    val pageIndex: Int,
+    val rects: List<PdfNormalizedRect>,
+    val text: String,
+)
+
+private class PdfSelectionState {
+    var selection by mutableStateOf<PdfSelection?>(null)
+        private set
+
+    fun update(value: PdfSelection?) {
+        selection = value
+    }
+
+    fun clear() {
+        selection = null
+    }
+}
+
+private fun PdfChar.contains(x: Float, y: Float): Boolean =
+    x >= rect.x0 && x <= rect.x1 && y >= rect.y0 && y <= rect.y1
+
+private fun charIndexAt(chars: List<PdfChar>, x: Float, y: Float): Int {
+    if (chars.isEmpty()) return -1
+    chars.indexOfFirst { it.contains(x, y) }.takeIf { it >= 0 }?.let { return it }
+    return chars.indices.minByOrNull { index ->
+        val rect = chars[index].rect
+        val cx = (rect.x0 + rect.x1) / 2f
+        val cy = (rect.y0 + rect.y1) / 2f
+        (cx - x) * (cx - x) + (cy - y) * (cy - y)
+    } ?: -1
+}
+
+private fun wordRangeAt(chars: List<PdfChar>, index: Int): IntRange {
+    if (chars.isEmpty()) return IntRange.EMPTY
+    var center = index.coerceIn(chars.indices)
+    if (chars[center].isWhitespace) {
+        val nonSpace = chars.indices
+            .filter { !chars[it].isWhitespace }
+            .minByOrNull { abs(it - center) }
+        if (nonSpace == null) return center..center
+        center = nonSpace
+    }
+    var start = center
+    while (start > 0 && !chars[start - 1].isWhitespace) start--
+    var end = center
+    while (end < chars.lastIndex && !chars[end + 1].isWhitespace) end++
+    return start..end
+}
+
+private fun buildSelection(
+    pageIndex: Int,
+    chars: List<PdfChar>,
+    range: IntRange,
+): PdfSelection? {
+    if (chars.isEmpty() || range.isEmpty()) return null
+    val lo = range.first.coerceIn(chars.indices)
+    val hi = range.last.coerceIn(chars.indices)
+    if (hi < lo) return null
+    val selected = chars.subList(lo, hi + 1)
+    val text = buildString {
+        var lastLine = Int.MIN_VALUE
+        selected.forEach { char ->
+            if (lastLine != Int.MIN_VALUE && char.lineIndex != lastLine) append('\n')
+            append(char.text)
+            lastLine = char.lineIndex
+        }
+    }.trim()
+    if (text.isEmpty()) return null
+    val rects = selected
+        .groupBy { it.lineIndex }
+        .values
+        .mapNotNull { line ->
+            val x0 = line.minOf { it.rect.x0 }
+            val y0 = line.minOf { it.rect.y0 }
+            val x1 = line.maxOf { it.rect.x1 }
+            val y1 = line.maxOf { it.rect.y1 }
+            if (x1 <= x0 || y1 <= y0) null else PdfNormalizedRect(x0, y0, x1, y1)
+        }
+        .sortedBy { it.y0 }
+    if (rects.isEmpty()) return null
+    return PdfSelection(pageIndex, rects, text)
+}
+
 @Composable
 private fun PdfReaderContent(
     state: ReaderUiState.Ready,
@@ -193,8 +283,12 @@ private fun PdfReaderContent(
     onOpenLocalPaper: (Long, Long) -> Unit,
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     var selectedReference by remember { mutableStateOf<PaperReferenceEntity?>(null) }
     var selectedCitationGroup by remember { mutableStateOf<CitationGroup?>(null) }
+    val selectionState = remember { PdfSelectionState() }
+    var highlightSaving by remember { mutableStateOf(false) }
+    val annotationRevision by viewModel.annotationRevision.collectAsStateWithLifecycle()
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = state.initialPage,
         initialFirstVisibleItemScrollOffset = state.initialOffset,
@@ -220,6 +314,11 @@ private fun PdfReaderContent(
         settledZoom = zoom
     }
 
+    val hasSelection = selectionState.selection != null
+    LaunchedEffect(hasSelection) {
+        if (hasSelection) onHideChrome()
+    }
+
     LaunchedEffect(state.copyId) {
         snapshotFlow { listState.firstVisibleItemIndex }
             .collect { index ->
@@ -233,6 +332,7 @@ private fun PdfReaderContent(
         snapshotFlow { listState.isScrollInProgress }
             .filter { it }
             .collect {
+                selectionState.clear()
                 if (!sliderDragging && System.currentTimeMillis() >= suppressHideUntil) {
                     onHideChrome()
                 }
@@ -518,6 +618,10 @@ private fun PdfReaderContent(
                 .fillMaxSize()
                 .pointerInput(state.copyId) {
                     detectTapGestures { offset ->
+                        if (selectionState.selection != null) {
+                            selectionState.clear()
+                            return@detectTapGestures
+                        }
                         val width = size.width.toFloat()
                         val height = size.height.toFloat()
                         if (offset.x in width * 0.2f..width * 0.8f &&
@@ -587,6 +691,7 @@ private fun PdfReaderContent(
                             }
 
                             if (pressed.size >= 2) {
+                                selectionState.clear()
                                 if (singleMode == SingleGestureMode.HorizontalPan) {
                                     Log.d(
                                         "PapyrusZoom",
@@ -665,6 +770,7 @@ private fun PdfReaderContent(
                                                                 "event=pan_start zoom=$zoom " +
                                                                     "pan=$panX",
                                                             )
+                                                            selectionState.clear()
                                                             onHideChrome()
                                                             SingleGestureMode.HorizontalPan
                                                         } else {
@@ -729,10 +835,80 @@ private fun PdfReaderContent(
                             viewModel = viewModel,
                             copyName = state.copyName,
                             references = references,
+                            selectionState = selectionState,
+                            annotationRevision = annotationRevision,
                             onOpenUri = ::openUri,
                             onReferenceClick = { selectedReference = it },
                             onCitationClick = { selectedCitationGroup = it },
                         )
+                    }
+                }
+            }
+        }
+
+        val selection = selectionState.selection
+        if (selection != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures { selectionState.clear() }
+                    },
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        bottom = if (chromeVisible) 132.dp else 24.dp,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(50),
+                    shadowElevation = 6.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(
+                            enabled = !highlightSaving,
+                            onClick = {
+                                highlightSaving = true
+                                scope.launch {
+                                    val saved = viewModel.saveHighlight(
+                                        selection.pageIndex,
+                                        selection.rects,
+                                        selection.text,
+                                    )
+                                    highlightSaving = false
+                                    if (saved) {
+                                        selectionState.clear()
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            "Could not save highlight",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                }
+                            },
+                        ) {
+                            Text(if (highlightSaving) "Saving…" else "Highlight")
+                        }
+                        TextButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(selection.text))
+                                selectionState.clear()
+                                Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                            },
+                        ) {
+                            Text("Copy")
+                        }
                     }
                 }
             }
@@ -756,7 +932,7 @@ private fun PdfReaderContent(
                 contentAlignment = Alignment.Center,
             ) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                    color = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(18.dp),
                     shadowElevation = 4.dp,
                     modifier = Modifier
@@ -864,17 +1040,26 @@ private fun PdfPage(
     viewModel: ReaderViewModel,
     copyName: String,
     references: List<PaperReferenceEntity>,
+    selectionState: PdfSelectionState,
+    annotationRevision: Int,
     onOpenUri: (String) -> Unit,
     onReferenceClick: (PaperReferenceEntity) -> Unit,
     onCitationClick: (CitationGroup) -> Unit,
 ) {
-    var bitmap by remember(index, renderWidthPx) { mutableStateOf<ImageBitmap?>(null) }
+    var bitmap by remember(index, renderWidthPx, annotationRevision) {
+        mutableStateOf<ImageBitmap?>(null)
+    }
     var links by remember(index) { mutableStateOf<List<PdfPageLink>>(emptyList()) }
     var citationGroups by remember(index) { mutableStateOf<List<CitationGroup>>(emptyList()) }
+    var chars by remember(index) { mutableStateOf<List<PdfChar>>(emptyList()) }
+    var anchorWord by remember(index) { mutableStateOf<IntRange?>(null) }
     val referencePages = remember(references) { references.map { it.pageIndex }.toSet() }
-    LaunchedEffect(index, renderWidthPx) {
+    LaunchedEffect(index, renderWidthPx, annotationRevision) {
         val rendered = viewModel.renderPage(index, renderWidthPx)
         bitmap = rendered?.asImageBitmap()
+    }
+    LaunchedEffect(index) {
+        chars = viewModel.pageChars(index)
     }
     LaunchedEffect(index) {
         links = viewModel.pageLinks(index)
@@ -893,7 +1078,40 @@ private fun PdfPage(
             .width(displayWidth)
             .height(height)
             .shadow(3.dp, RoundedCornerShape(3.dp))
-            .background(Color.White),
+            .background(Color.White)
+            .pointerInput(index, chars) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { offset ->
+                        if (chars.isEmpty()) return@detectDragGesturesAfterLongPress
+                        val x = offset.x / size.width.coerceAtLeast(1)
+                        val y = offset.y / size.height.coerceAtLeast(1)
+                        val hit = charIndexAt(chars, x, y)
+                        if (hit < 0) return@detectDragGesturesAfterLongPress
+                        val word = wordRangeAt(chars, hit)
+                        anchorWord = word
+                        Log.d(
+                            "PapyrusSelection",
+                            "start page=$index hit=$hit word=${word.first}-${word.last} " +
+                                "chars=${chars.size} size=${size.width}x${size.height} " +
+                                "pos=${offset.x},${offset.y}",
+                        )
+                        selectionState.update(buildSelection(index, chars, word))
+                    },
+                    onDrag = { change, _ ->
+                        if (chars.isEmpty()) return@detectDragGesturesAfterLongPress
+                        val anchor = anchorWord ?: return@detectDragGesturesAfterLongPress
+                        val x = change.position.x / size.width.coerceAtLeast(1)
+                        val y = change.position.y / size.height.coerceAtLeast(1)
+                        val hit = charIndexAt(chars, x, y)
+                        if (hit < 0) return@detectDragGesturesAfterLongPress
+                        val range = minOf(anchor.first, hit)..maxOf(anchor.last, hit)
+                        buildSelection(index, chars, range)?.let(selectionState::update)
+                        change.consume()
+                    },
+                    onDragEnd = {},
+                    onDragCancel = {},
+                )
+            },
         contentAlignment = Alignment.Center,
     ) {
         val image = bitmap
@@ -969,6 +1187,22 @@ private fun PdfPage(
                         .semantics { contentDescription = "Reference ${reference.orderIndex}" }
                         .clickable { onReferenceClick(reference) },
                 )
+            }
+        }
+
+        val selection = selectionState.selection
+        if (selection != null && selection.pageIndex == index) {
+            Canvas(Modifier.fillMaxSize()) {
+                selection.rects.forEach { rect ->
+                    drawRect(
+                        color = SelectionColor,
+                        topLeft = Offset(rect.x0 * size.width, rect.y0 * size.height),
+                        size = Size(
+                            (rect.x1 - rect.x0) * size.width,
+                            (rect.y1 - rect.y0) * size.height,
+                        ),
+                    )
+                }
             }
         }
     }

@@ -10,6 +10,7 @@ import io.github.raccoon00.papyrus.core.db.PaperReferenceEntity
 import io.github.raccoon00.papyrus.data.LocalReferenceMatch
 import io.github.raccoon00.papyrus.data.PaperRepository
 import io.github.raccoon00.papyrus.discovery.ReferenceExtractor
+import io.github.raccoon00.papyrus.pdf.PdfChar
 import io.github.raccoon00.papyrus.pdf.PdfNormalizedRect
 import io.github.raccoon00.papyrus.pdf.PdfPageLink
 import io.github.raccoon00.papyrus.pdf.MuPdfDocument
@@ -57,11 +58,15 @@ class ReaderViewModel @Inject constructor(
     private val _references = MutableStateFlow<List<PaperReferenceEntity>>(emptyList())
     val references: StateFlow<List<PaperReferenceEntity>> = _references.asStateFlow()
 
+    private val _annotationRevision = MutableStateFlow(0)
+    val annotationRevision: StateFlow<Int> = _annotationRevision.asStateFlow()
+
     private var document: MuPdfDocument? = null
     private var currentCopyId: Long? = null
     private var openJob: Job? = null
     private val pageLinkCache = mutableMapOf<Int, List<PdfPageLink>>()
     private val citationCache = mutableMapOf<String, List<CitationGroup>>()
+    private val pageCharCache = mutableMapOf<Int, List<PdfChar>>()
     private val cache = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
@@ -204,6 +209,37 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
+    suspend fun pageChars(index: Int): List<PdfChar> {
+        pageCharCache[index]?.let { return it }
+        val doc = document ?: return emptyList()
+        return withContext(Dispatchers.IO) {
+            runCatching { doc.pageChars(index) }.getOrDefault(emptyList())
+        }.also {
+            pageCharCache[index] = it
+            Log.d("PapyrusSelection", "page=$index chars=${it.size}")
+        }
+    }
+
+    suspend fun saveHighlight(
+        pageIndex: Int,
+        rects: List<PdfNormalizedRect>,
+        text: String,
+    ): Boolean {
+        val doc = document ?: return false
+        val saved = withContext(Dispatchers.IO) {
+            runCatching { doc.addHighlight(pageIndex, rects, text) }.getOrDefault(false)
+        }
+        if (saved) {
+            cache.evictAll()
+            _annotationRevision.value++
+            Log.d(
+                "PapyrusHighlights",
+                "page=$pageIndex saved quads=${rects.size} chars=${text.length}",
+            )
+        }
+        return saved
+    }
+
     suspend fun findLocalMatch(
         reference: PaperReferenceEntity,
         excludePaperId: Long?,
@@ -244,6 +280,7 @@ class ReaderViewModel @Inject constructor(
         cache.evictAll()
         pageLinkCache.clear()
         citationCache.clear()
+        pageCharCache.clear()
         _references.value = emptyList()
     }
 

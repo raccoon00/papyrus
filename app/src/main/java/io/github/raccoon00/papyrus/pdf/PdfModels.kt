@@ -56,4 +56,25 @@ data class PdfPageLink(
     val rect: PdfNormalizedRect,
 )
 
+/** A character quad in PDF page coordinates (top-left origin). */
+data class PdfQuad(
+    val ulx: Float,
+    val uly: Float,
+    val urx: Float,
+    val ury: Float,
+    val llx: Float,
+    val lly: Float,
+    val lrx: Float,
+    val lry: Float,
+)
+
+data class PdfChar(
+    val text: String,
+    val rect: PdfNormalizedRect,
+    val quad: PdfQuad,
+    val lineIndex: Int,
+    val charIndex: Int,
+    val isWhitespace: Boolean,
+)
+
 class PdfAnalysisException(message: String, cause: Throwable? = null) : Exception(message, cause)
