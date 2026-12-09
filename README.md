@@ -7,10 +7,10 @@ titles/authors/keywords, remembers duplicate copies, and keeps reading state and
 tabs between launches.
 
 **Status:** library, discovery, metadata enrichment, duplicate handling, viewer,
-tabs, immersive reader controls, PDF links, reference pop-ups, numeric and
-author-year citation links, open-access reference search/download, figure
-previews, text selection, yellow PDF highlighting, highlight removal and
-external PDF opening are implemented.
+tabs, immersive reader controls, PDF links, in-app browser tabs, reference
+pop-ups, numeric and author-year citation links, open-access reference
+search/download, figure previews, text selection, yellow PDF highlighting,
+highlight removal and external PDF opening are implemented.
 
 ![Library](docs/screenshots/library.png)
 ![Reader](docs/screenshots/reader.png)
@@ -44,18 +44,25 @@ external PDF opening are implemented.
   again when scrolling. The controls include a page slider for quick
   navigation. Folding or resizing keeps the content at the viewport center
   instead of snapping the page to its own center.
-- **Tabs** with a pinned library tab. Open tabs are restored after a restart,
-  but the app always starts on the library tab.
-- **Links and references**: embedded PDF links open in the system browser;
-  internal links scroll within the document. Reference sections are extracted
-  from the PDF and turned into tappable entries. In-text numeric citations like
-  `[5]` and author-year citations like `(McGrath et al., 2021)` are clickable
-  and open the matching reference or an ambiguity chooser. Narrative author-year
+- **Tabs** with a pinned library tab. Paper tabs are restored after a restart,
+  but the app always starts on the library tab. Browser tabs are session-only.
+- **In-app browser tabs** for web links. Browser tabs sit in the same tab strip
+  as papers and keep their own history while switching tabs. Each tab has back,
+  forward, reload/stop, a URL bar, an error state and an open-in-system-browser
+  fallback. HTTP as well as HTTPS links are supported; non-web schemes such as
+  `mailto:` are handed to the system.
+- **Links and references**: embedded PDF web links, reference URLs, online
+  record links and Google Scholar searches open in in-app browser tabs; internal
+  PDF links scroll within the document. Reference sections are extracted from
+  the PDF and turned into tappable entries. In-text numeric citations like `[5]`
+  and author-year citations like `(McGrath et al., 2021)` are clickable and open
+  the matching reference or an ambiguity chooser. Narrative author-year
   citations such as `McGrath et al. (2021)` are supported too. A reference
   pop-up shows the raw citation, offers a local-paper match when available, and
   automatically searches for an open-access copy when no local copy exists.
   When an open-access PDF is found, the dialog offers **Download and open**;
-  otherwise it offers the online record and Google Scholar. The paper being read
+  otherwise it offers the online record and Google Scholar. Reference text URLs
+  broken across PDF line wraps are repaired before opening. The paper being read
   is excluded from local matches.
 - **Discovery report** with every scan decision, score and reason codes, plus a
   force-add action and JSON export.
@@ -76,7 +83,7 @@ external PDF opening are implemented.
   center, and foldable viewport changes keep that same content in view instead
   of snapping the page back to its own center. Tab strip and bottom controls
   are fully opaque. The screen stays awake while a document is open.
-- **Logging** for USB debugging: `adb logcat -s PapyrusDiscovery:D PapyrusMetadata:D PapyrusLinks:D PapyrusReferences:D PapyrusCitations:D PapyrusReferenceSearch:D PapyrusThumbs:D PapyrusZoom:D PapyrusSelection:D PapyrusHighlights:D`.
+- **Logging** for USB debugging: `adb logcat -s PapyrusDiscovery:D PapyrusMetadata:D PapyrusLinks:D PapyrusReferences:D PapyrusCitations:D PapyrusReferenceSearch:D PapyrusBrowser:D PapyrusThumbs:D PapyrusZoom:D PapyrusSelection:D PapyrusHighlights:D`.
 
 ## Requirements
 
@@ -198,7 +205,8 @@ app/src/main/java/io/github/raccoon00/papyrus/
   metadata/   arXiv/Crossref/OpenAlex clients, WorkManager enrichment
   library/    library, settings and discovery-report UI/viewmodels
   viewer/     MuPDF reader and saved view state
-  tabs/       tab strip
+  browser/    in-app WebView browser tab
+  tabs/       tab strip and web-tab model
   ui/         root scaffold and theme
 ```
 
@@ -228,6 +236,10 @@ app/src/main/java/io/github/raccoon00/papyrus/
 - Reference cache version 6 is wiped once on upgrade so cached references are
   re-extracted with hanging-indent author-year entries and fixed citation
   labels.
+- Browser tabs and their history are kept for the current process only; they are
+  not restored after a full app restart. WebView downloads and PDF links opened
+  inside a browser tab are not handled yet; use the open-in-system-browser
+  fallback for those.
 - All-files access is required; a SAF-folder mode could be added later.
 - The debug APK includes both x86_64 and arm64 native libraries and is ~110 MB;
   release packaging should use per-ABI APKs or an app bundle.

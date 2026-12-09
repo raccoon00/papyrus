@@ -2,6 +2,7 @@ package io.github.raccoon00.papyrus.discovery
 
 import android.util.Log
 import io.github.raccoon00.papyrus.core.db.ReferenceRect
+import io.github.raccoon00.papyrus.core.util.ReferenceUrl
 import io.github.raccoon00.papyrus.core.util.collapseWhitespace
 import io.github.raccoon00.papyrus.pdf.MuPdfDocument
 import io.github.raccoon00.papyrus.pdf.PdfLine
@@ -71,8 +72,7 @@ class ReferenceExtractor @Inject constructor() {
                 }
                 val identifiers = MetadataParsers.extractDoi(raw)
                 val arxiv = MetadataParsers.extractArxivIdFromReference(raw)
-                val url = Regex("""https?://[^\s<>"']+""", RegexOption.IGNORE_CASE)
-                    .find(raw)?.value?.trimEnd('.', ',', ')', ']', '}')
+                val url = ReferenceUrl.extract(raw)
                 val year = Regex("""\b(19|20)\d{2}\b""").find(raw)?.value?.toIntOrNull()
                 val title = raw
                     .replace(Regex("""^\s*(\[\d+\]|\d+\.)\s*"""), "")

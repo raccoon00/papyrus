@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -52,6 +53,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
@@ -94,6 +97,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import io.github.raccoon00.papyrus.core.db.PaperReferenceEntity
 import io.github.raccoon00.papyrus.core.db.ReferenceRects
+import io.github.raccoon00.papyrus.core.util.ReferenceUrl
 import io.github.raccoon00.papyrus.data.LocalReferenceMatch
 import io.github.raccoon00.papyrus.metadata.ReferenceOnlineResult
 import io.github.raccoon00.papyrus.pdf.PdfChar
@@ -117,6 +121,7 @@ fun PdfViewerScreen(
     onHideChrome: () -> Unit,
     onRetry: (Long) -> Unit,
     onOpenLocalPaper: (Long, Long) -> Unit,
+    onOpenWebTab: (String) -> Unit,
 ) {
     val references by viewModel.references.collectAsStateWithLifecycle()
     when (state) {
@@ -163,6 +168,7 @@ fun PdfViewerScreen(
                 onHideChrome = onHideChrome,
                 references = references,
                 onOpenLocalPaper = onOpenLocalPaper,
+                onOpenWebTab = onOpenWebTab,
             )
         }
     }
@@ -287,6 +293,7 @@ private fun PdfReaderContent(
     onHideChrome: () -> Unit,
     references: List<PaperReferenceEntity>,
     onOpenLocalPaper: (Long, Long) -> Unit,
+    onOpenWebTab: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -398,13 +405,20 @@ private fun PdfReaderContent(
     }
 
     fun openUri(uri: String) {
-        val pageMatch = Regex("""[#?&]page=(\d+)""").find(uri)
-        if (pageMatch != null) {
-            val page = pageMatch.groupValues[1].toIntOrNull()
-            if (page != null && page >= 1) {
-                scope.launch { listState.scrollToItem((page - 1).coerceAtMost(state.pageCount - 1)) }
+        val isWebUri = uri.startsWith("http://", ignoreCase = true) ||
+            uri.startsWith("https://", ignoreCase = true) ||
+            uri.startsWith("www.", ignoreCase = true)
+        if (!isWebUri) {
+            val pageMatch = Regex("""[#?&]page=(\d+)""").find(uri)
+            if (pageMatch != null) {
+                val page = pageMatch.groupValues[1].toIntOrNull()
+                if (page != null && page >= 1) {
+                    scope.launch {
+                        listState.scrollToItem((page - 1).coerceAtMost(state.pageCount - 1))
+                    }
+                }
+                return
             }
-            return
         }
         val normalized = when {
             uri.startsWith("http://", ignoreCase = true) ||
@@ -412,6 +426,12 @@ private fun PdfReaderContent(
                 uri.startsWith("mailto:", ignoreCase = true) -> uri
             uri.startsWith("www.", ignoreCase = true) -> "https://$uri"
             else -> return
+        }
+        if (normalized.startsWith("http://", ignoreCase = true) ||
+            normalized.startsWith("https://", ignoreCase = true)
+        ) {
+            onOpenWebTab(normalized)
+            return
         }
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(normalized)))
@@ -425,7 +445,7 @@ private fun PdfReaderContent(
             .replace(Regex("""^\s*(\[\d+\]|\d+\.)\s*"""), "")
             .take(300)
         val url = "https://scholar.google.com/scholar?q=" + Uri.encode(query)
-        openUri(url)
+        onOpenWebTab(url)
     }
 
     BoxWithConstraints(
@@ -1056,7 +1076,7 @@ private fun PdfReaderContent(
                 onOpenLocalPaper(paperId, copyId)
             },
             onSearchScholar = { searchScholar(reference) },
-            onOpenUrl = ::openUri,
+            onOpenWebTab = onOpenWebTab,
         )
     }
 
@@ -1356,33 +1376,64 @@ private fun CitationGroupDialog(
     onSelect: (PaperReferenceEntity) -> Unit,
 ) {
     val choices = group.references.distinctBy { it.id }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Citations") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
+    ScrollableDialog(title = "Citations", onDismiss = onDismiss) {
+        choices.forEach { reference ->
+            TextButton(
+                onClick = { onSelect(reference) },
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                choices.forEach { reference ->
-                    TextButton(
-                        onClick = { onSelect(reference) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            buildString {
-                                reference.citationNumber?.let { append("[$it] ") }
-                                append(reference.rawText)
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
+                Text(
+                    citationReferenceText(reference.citationNumber, reference.rawText),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScrollableDialog(
+    title: String,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 620.dp)
+                .fillMaxHeight(0.94f),
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp),
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp),
+                    content = content,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = onDismiss) { Text("Close") }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
-    )
+        }
+    }
 }
 
 @Composable
@@ -1394,10 +1445,14 @@ private fun ReferenceDialog(
     onOpenLocal: (LocalReferenceMatch) -> Unit,
     onOpenDownloaded: (Long, Long) -> Unit,
     onSearchScholar: () -> Unit,
-    onOpenUrl: (String) -> Unit,
+    onOpenWebTab: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val referenceUrl = remember(reference.id) {
+        ReferenceUrl.extract(reference.rawText)
+            ?: reference.url?.let(ReferenceUrl::normalize)
+    }
     val scope = rememberCoroutineScope()
     var localMatch by remember(reference.id) { mutableStateOf<LocalReferenceMatch?>(null) }
     var checked by remember(reference.id) { mutableStateOf(false) }
@@ -1422,156 +1477,145 @@ private fun ReferenceDialog(
             }
         }
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Reference") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                if (checked) {
-                    val match = localMatch
-                    if (match != null) {
+    ScrollableDialog(title = "Reference", onDismiss = onDismiss) {
+        referenceUrl?.let { url ->
+            TextButton(onClick = { onOpenWebTab(url) }) {
+                Text("Open link")
+            }
+        }
+        if (checked) {
+            val match = localMatch
+            if (match != null) {
+                Text(
+                    (if (match.exactIdentifier) "Local paper: " else "Possible local match: ") +
+                        match.title,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
+                TextButton(onClick = { onOpenLocal(match) }) {
+                    Text("Open in new tab")
+                }
+            } else {
+                Text(
+                    "Not found in the library.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
+                when {
+                    searchingOnline -> {
                         Text(
-                            (if (match.exactIdentifier) "Local paper: " else "Possible local match: ") +
-                                match.title,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(top = 10.dp),
-                        )
-                        TextButton(onClick = { onOpenLocal(match) }) {
-                            Text("Open in new tab")
-                        }
-                    } else {
-                        Text(
-                            "Not found in the library.",
+                            "Searching for an open-access copy…",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 10.dp),
+                            modifier = Modifier.padding(top = 6.dp),
                         )
-                        when {
-                            searchingOnline -> {
+                    }
+                    onlineChecked -> {
+                        val online = onlineMatch
+                        if (online == null) {
+                            Text(
+                                "No open-access copy found online.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                        } else {
+                            Text(
+                                "Online: ${online.title ?: reference.title ?: "match"} " +
+                                    "(${online.source})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                            online.doi?.let { doi ->
                                 Text(
-                                    "Searching for an open-access copy…",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    "DOI: $doi",
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 6.dp),
                                 )
                             }
-                            onlineChecked -> {
-                                val online = onlineMatch
-                                if (online == null) {
-                                    Text(
-                                        "No open-access copy found online.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(top = 6.dp),
-                                    )
-                                } else {
-                                    Text(
-                                        "Online: ${online.title ?: reference.title ?: "match"} " +
-                                            "(${online.source})",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(top = 6.dp),
-                                    )
-                                    online.doi?.let { doi ->
-                                        Text(
-                                            "DOI: $doi",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                    if (online.pdfUrl != null) {
-                                        TextButton(
-                                            enabled = !downloading,
-                                            onClick = {
-                                                downloading = true
-                                                scope.launch {
-                                                    val result = try {
-                                                        runCatching {
-                                                            viewModel.downloadReference(
-                                                                reference,
-                                                                online,
-                                                            )
-                                                        }.getOrNull()
-                                                    } finally {
-                                                        downloading = false
-                                                    }
-                                                    if (result != null) {
-                                                        onDismiss()
-                                                        onOpenDownloaded(
-                                                            result.paperId,
-                                                            result.copyId,
-                                                        )
-                                                    } else {
-                                                        Toast.makeText(
-                                                            context,
-                                                            "Could not download the PDF",
-                                                            Toast.LENGTH_SHORT,
-                                                        ).show()
-                                                    }
-                                                }
-                                            },
-                                        ) {
-                                            Text(
-                                                if (downloading) "Downloading…" else "Download and open",
-                                            )
+                            if (online.pdfUrl != null) {
+                                TextButton(
+                                    enabled = !downloading,
+                                    onClick = {
+                                        downloading = true
+                                        scope.launch {
+                                            val result = try {
+                                                runCatching {
+                                                    viewModel.downloadReference(
+                                                        reference,
+                                                        online,
+                                                    )
+                                                }.getOrNull()
+                                            } finally {
+                                                downloading = false
+                                            }
+                                            if (result != null) {
+                                                onDismiss()
+                                                onOpenDownloaded(
+                                                    result.paperId,
+                                                    result.copyId,
+                                                )
+                                            } else {
+                                                Toast.makeText(
+                                                    context,
+                                                    "Could not download the PDF",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
                                         }
-                                    } else {
-                                        Text(
-                                            "No open-access PDF found.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                    online.landingUrl?.let { landing ->
-                                        TextButton(onClick = { onOpenUrl(landing) }) {
-                                            Text("Open online record")
-                                        }
-                                    }
+                                    },
+                                ) {
+                                    Text(
+                                        if (downloading) "Downloading…" else "Download and open",
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    "No open-access PDF found.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            online.landingUrl?.let { landing ->
+                                TextButton(onClick = { onOpenWebTab(landing) }) {
+                                    Text("Open online record")
                                 }
                             }
                         }
                     }
-                } else {
-                    Text(
-                        "Looking for a local match…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 10.dp),
-                    )
-                }
-                TextButton(onClick = onSearchScholar) {
-                    Text("Search Google Scholar")
-                }
-                reference.url?.takeIf { it.isNotBlank() }?.let { url ->
-                    TextButton(onClick = { onOpenUrl(url) }) {
-                        Text("Open link")
-                    }
-                }
-                TextButton(onClick = {
-                    clipboard.setText(AnnotatedString(reference.rawText))
-                }) {
-                    Text("Copy reference")
-                }
-
-                Text(
-                    reference.rawText,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                reference.doi?.let {
-                    Text(
-                        "DOI: $it",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
-    )
+        } else {
+            Text(
+                "Looking for a local match…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 10.dp),
+            )
+        }
+        TextButton(onClick = onSearchScholar) {
+            Text("Search Google Scholar")
+        }
+        TextButton(onClick = {
+            clipboard.setText(AnnotatedString(reference.rawText))
+        }) {
+            Text("Copy reference")
+        }
+
+        Text(
+            reference.rawText,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        reference.doi?.let {
+            Text(
+                "DOI: $it",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+    }
 }

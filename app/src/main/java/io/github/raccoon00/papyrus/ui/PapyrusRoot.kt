@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -34,6 +35,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.raccoon00.papyrus.MainViewModel
+import io.github.raccoon00.papyrus.browser.WebBrowserScreen
 import io.github.raccoon00.papyrus.library.DiscoveryReportScreen
 import io.github.raccoon00.papyrus.library.LibraryScreen
 import io.github.raccoon00.papyrus.library.LibraryViewModel
@@ -62,6 +64,7 @@ fun PapyrusRoot(
     val lifecycleOwner = LocalLifecycleOwner.current
     var libraryDestination = rememberSaveable { mutableStateOf(LibraryDestination.Library) }
     var viewerChromeVisible by rememberSaveable { mutableStateOf(false) }
+    val tabListState = rememberLazyListState()
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) {
@@ -98,9 +101,9 @@ fun PapyrusRoot(
         libraryViewModel.onAppLaunched()
     }
 
-    LaunchedEffect(mainState.activeCopyId) {
+    LaunchedEffect(mainState.activeCopyId, mainState.activeWebTabId) {
         readerViewModel.open(mainState.activeCopyId)
-        if (mainState.activeCopyId != null) {
+        if (mainState.activeCopyId != null || mainState.activeWebTabId != null) {
             viewerChromeVisible = false
         }
     }
@@ -112,16 +115,22 @@ fun PapyrusRoot(
         libraryDestination.value = LibraryDestination.Library
     }
 
+    val activeWebTab = mainState.webTabs.firstOrNull { it.id == mainState.activeWebTabId }
     val tabStrip: @Composable () -> Unit = {
         TabStrip(
             tabs = mainState.tabs,
+            webTabs = mainState.webTabs,
+            listState = tabListState,
             activeCopyId = mainState.activeCopyId,
+            activeWebTabId = mainState.activeWebTabId,
             onLibraryClick = {
                 libraryDestination.value = LibraryDestination.Library
                 mainViewModel.selectLibrary()
             },
             onTabClick = mainViewModel::selectTab,
             onTabClose = mainViewModel::closeTab,
+            onWebTabClick = mainViewModel::selectWebTab,
+            onWebTabClose = mainViewModel::closeWebTab,
         )
     }
 
@@ -134,64 +143,85 @@ fun PapyrusRoot(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            if (mainState.activeCopyId == null) {
-                Column(Modifier.fillMaxSize()) {
-                    tabStrip()
-                    Box(Modifier.weight(1f)) {
-                        when (libraryDestination.value) {
-                            LibraryDestination.Library -> LibraryScreen(
-                                state = libraryState,
-                                onQueryChange = libraryViewModel::setQuery,
-                                onScan = libraryViewModel::scan,
-                                onOpenPaper = { paper, copyId ->
-                                    mainViewModel.openCopy(paper.paper.id, copyId)
-                                },
-                                onChangeIcon = libraryViewModel::changeIcon,
-                                onSetPreferredCopy = libraryViewModel::setPreferredCopy,
-                                onRefreshMetadata = libraryViewModel::refreshMetadata,
-                                onDeletePaper = libraryViewModel::deletePaper,
-                                onImportDocuments = libraryViewModel::importDocuments,
-                                onGrantAccess = {
-                                    permissionLauncher.launch(libraryViewModel.permissionIntent())
-                                },
-                                onOpenSettings = { libraryDestination.value = LibraryDestination.Settings },
-                                onOpenReport = { libraryDestination.value = LibraryDestination.Report },
-                            )
-                            LibraryDestination.Settings -> SettingsScreen(
-                                onBack = { libraryDestination.value = LibraryDestination.Library },
-                                onGrantAccess = {
-                                    permissionLauncher.launch(libraryViewModel.permissionIntent())
-                                },
-                                onOpenReport = { libraryDestination.value = LibraryDestination.Report },
-                            )
-                            LibraryDestination.Report -> DiscoveryReportScreen(
-                                onBack = { libraryDestination.value = LibraryDestination.Library },
-                                onShare = { intent -> context.startActivity(intent) },
-                                onMessage = { message ->
-                                    uiScope.launch { snackbarHostState.showSnackbar(message) }
-                                },
-                            )
-                        }
+            when {
+                mainState.activeCopyId != null -> {
+                    PdfViewerScreen(
+                        state = readerState,
+                        viewModel = readerViewModel,
+                        chromeVisible = viewerChromeVisible,
+                        onToggleChrome = { viewerChromeVisible = !viewerChromeVisible },
+                        onHideChrome = { viewerChromeVisible = false },
+                        onRetry = { copyId -> readerViewModel.retry(copyId) },
+                        onOpenLocalPaper = { paperId, copyId ->
+                            mainViewModel.openCopy(paperId, copyId)
+                        },
+                        onOpenWebTab = mainViewModel::openWebTab,
+                    )
+                    AnimatedVisibility(
+                        visible = viewerChromeVisible,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    ) {
+                        tabStrip()
                     }
                 }
-            } else {
-                PdfViewerScreen(
-                    state = readerState,
-                    viewModel = readerViewModel,
-                    chromeVisible = viewerChromeVisible,
-                    onToggleChrome = { viewerChromeVisible = !viewerChromeVisible },
-                    onHideChrome = { viewerChromeVisible = false },
-                    onRetry = { copyId -> readerViewModel.retry(copyId) },
-                    onOpenLocalPaper = { paperId, copyId -> mainViewModel.openCopy(paperId, copyId) },
-                )
-                val showChrome = viewerChromeVisible
-                AnimatedVisibility(
-                    visible = showChrome,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
-                    modifier = Modifier.align(Alignment.TopCenter),
-                ) {
-                    tabStrip()
+                activeWebTab != null -> {
+                    Column(Modifier.fillMaxSize()) {
+                        tabStrip()
+                        WebBrowserScreen(
+                            tab = activeWebTab,
+                            savedState = mainViewModel.savedWebState(activeWebTab.id),
+                            onSaveState = mainViewModel::saveWebState,
+                            onTitleChange = mainViewModel::updateWebTabTitle,
+                            onUrlChange = mainViewModel::updateWebTabUrl,
+                            onExit = {
+                                libraryDestination.value = LibraryDestination.Library
+                                mainViewModel.selectLibrary()
+                            },
+                        )
+                    }
+                }
+                else -> {
+                    Column(Modifier.fillMaxSize()) {
+                        tabStrip()
+                        Box(Modifier.weight(1f)) {
+                            when (libraryDestination.value) {
+                                LibraryDestination.Library -> LibraryScreen(
+                                    state = libraryState,
+                                    onQueryChange = libraryViewModel::setQuery,
+                                    onScan = libraryViewModel::scan,
+                                    onOpenPaper = { paper, copyId ->
+                                        mainViewModel.openCopy(paper.paper.id, copyId)
+                                    },
+                                    onChangeIcon = libraryViewModel::changeIcon,
+                                    onSetPreferredCopy = libraryViewModel::setPreferredCopy,
+                                    onRefreshMetadata = libraryViewModel::refreshMetadata,
+                                    onDeletePaper = libraryViewModel::deletePaper,
+                                    onImportDocuments = libraryViewModel::importDocuments,
+                                    onGrantAccess = {
+                                        permissionLauncher.launch(libraryViewModel.permissionIntent())
+                                    },
+                                    onOpenSettings = { libraryDestination.value = LibraryDestination.Settings },
+                                    onOpenReport = { libraryDestination.value = LibraryDestination.Report },
+                                )
+                                LibraryDestination.Settings -> SettingsScreen(
+                                    onBack = { libraryDestination.value = LibraryDestination.Library },
+                                    onGrantAccess = {
+                                        permissionLauncher.launch(libraryViewModel.permissionIntent())
+                                    },
+                                    onOpenReport = { libraryDestination.value = LibraryDestination.Report },
+                                )
+                                LibraryDestination.Report -> DiscoveryReportScreen(
+                                    onBack = { libraryDestination.value = LibraryDestination.Library },
+                                    onShare = { intent -> context.startActivity(intent) },
+                                    onMessage = { message ->
+                                        uiScope.launch { snackbarHostState.showSnackbar(message) }
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
