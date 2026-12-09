@@ -330,6 +330,12 @@ private fun PdfReaderContent(
         val outerPaddingPx = with(density) { outerPadding.toPx() }
         val displayWidth = basePageWidth * zoom
         val contentWidth = displayWidth + outerPadding * 2
+        val contentWidthPx = basePageWidthPx * zoom + outerPaddingPx * 2f
+        // A LazyColumn wider than its parent is centered by the layout system.
+        // Cancel that centering so panX = 0 is the page's left edge.
+        val columnCenteringShiftPx = (
+            (contentWidthPx - viewportWidthPx) / 2f
+            ).coerceAtLeast(0f)
         val pageAspects = state.pageAspectRatios
         val renderWidthPx = with(density) {
             (basePageWidth * settledZoom).toPx()
@@ -701,13 +707,18 @@ private fun PdfReaderContent(
                     modifier = Modifier
                         .requiredWidth(contentWidth)
                         .fillMaxHeight()
-                        .offset { IntOffset(-panX, 0) },
+                        .offset {
+                            IntOffset(
+                                -panX + columnCenteringShiftPx.roundToInt(),
+                                0,
+                            )
+                        },
                     contentPadding = PaddingValues(
                         horizontal = outerPadding,
                         vertical = pageTopPadding,
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    horizontalAlignment = Alignment.Start,
                 ) {
                     items(state.pageCount) { index ->
                         PdfPage(
