@@ -2,8 +2,9 @@ package io.github.raccoon00.papyrus.metadata
 
 import io.github.raccoon00.papyrus.core.db.PaperReferenceEntity
 import java.net.URLEncoder
+import java.util.Collections
+import java.util.HashMap
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
@@ -35,7 +36,12 @@ class ReferenceSearch @Inject constructor(
     private val client: OkHttpClient,
     private val json: Json,
 ) {
-    private val cache = ConcurrentHashMap<String, ReferenceOnlineResult?>()
+    // synchronizedMap, unlike ConcurrentHashMap, permits caching a negative
+    // (null) result. ReferenceOnlineResult? is intentional: "not found" is a
+    // cacheable answer.
+    private val cache = Collections.synchronizedMap(
+        HashMap<String, ReferenceOnlineResult?>(),
+    )
     private val mutex = Mutex()
     private var lastRequestAt = 0L
 

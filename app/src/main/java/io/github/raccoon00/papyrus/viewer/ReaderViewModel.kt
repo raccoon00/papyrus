@@ -515,7 +515,9 @@ class ReaderViewModel @Inject constructor(
         if (onlineReferenceCache.containsKey(reference.id)) {
             return onlineReferenceCache[reference.id]
         }
-        val result = referenceSearch.find(reference)
+        val result = runCatching {
+            referenceSearch.find(reference)
+        }.getOrNull()
         onlineReferenceCache[reference.id] = result
         Log.d(
             "PapyrusReferenceSearch",
@@ -528,7 +530,9 @@ class ReaderViewModel @Inject constructor(
         reference: PaperReferenceEntity,
         online: ReferenceOnlineResult,
     ): AddResult? = withContext(Dispatchers.IO) {
-        referenceDownloader.download(reference, online)
+        runCatching {
+            referenceDownloader.download(reference, online)
+        }.getOrNull()
     }
 
     suspend fun renderPage(index: Int, targetWidth: Int): Bitmap? {

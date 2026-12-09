@@ -1406,13 +1406,20 @@ private fun ReferenceDialog(
     var searchingOnline by remember(reference.id) { mutableStateOf(false) }
     var downloading by remember(reference.id) { mutableStateOf(false) }
     LaunchedEffect(reference.id) {
-        localMatch = viewModel.findLocalMatch(reference, excludePaperId)
+        localMatch = runCatching {
+            viewModel.findLocalMatch(reference, excludePaperId)
+        }.getOrNull()
         checked = true
         if (localMatch == null) {
             searchingOnline = true
-            onlineMatch = viewModel.findOnlineMatch(reference)
-            searchingOnline = false
-            onlineChecked = true
+            try {
+                onlineMatch = runCatching {
+                    viewModel.findOnlineMatch(reference)
+                }.getOrNull()
+            } finally {
+                searchingOnline = false
+                onlineChecked = true
+            }
         }
     }
     AlertDialog(
@@ -1483,11 +1490,16 @@ private fun ReferenceDialog(
                                             onClick = {
                                                 downloading = true
                                                 scope.launch {
-                                                    val result = viewModel.downloadReference(
-                                                        reference,
-                                                        online,
-                                                    )
-                                                    downloading = false
+                                                    val result = try {
+                                                        runCatching {
+                                                            viewModel.downloadReference(
+                                                                reference,
+                                                                online,
+                                                            )
+                                                        }.getOrNull()
+                                                    } finally {
+                                                        downloading = false
+                                                    }
                                                     if (result != null) {
                                                         onDismiss()
                                                         onOpenDownloaded(
