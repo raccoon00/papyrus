@@ -177,8 +177,11 @@ class PaperScanner @Inject constructor(
         ScanSummary(scanned, papers, copies, rejected, errors, skipped)
     }
 
-    suspend fun forceAdd(file: File): AddResult? = mutex.withLock {
-        if (!access.hasAccess()) return@withLock null
+    suspend fun forceAdd(
+        file: File,
+        requireStorageAccess: Boolean = true,
+    ): AddResult? = mutex.withLock {
+        if (requireStorageAccess && !access.hasAccess()) return@withLock null
         settings.unhideUri(file.absolutePath)
         return@withLock try {
             _progress.value = DiscoveryProgress("Adding document", 0, 1, file.name)

@@ -8,6 +8,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import io.github.raccoon00.papyrus.core.AllFilesAccess
 import io.github.raccoon00.papyrus.core.db.ScannedFileEntity
 import io.github.raccoon00.papyrus.core.util.normalizeForSearch
+import io.github.raccoon00.papyrus.data.AddResult
 import io.github.raccoon00.papyrus.data.LibraryPaper
 import io.github.raccoon00.papyrus.data.PaperRepository
 import io.github.raccoon00.papyrus.discovery.DiscoveryProgress
@@ -47,6 +48,8 @@ class LibraryViewModel @Inject constructor(
     private val accessState = MutableStateFlow(access.hasAccess())
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events = _events.asSharedFlow()
+    private val _imported = MutableSharedFlow<AddResult>(extraBufferCapacity = 4)
+    val imported = _imported.asSharedFlow()
     private var scanJob: Job? = null
     private var launchScanStarted = false
 
@@ -136,6 +139,18 @@ class LibraryViewModel @Inject constructor(
                 if (importer.import(uri) != null) added++
             }
             _events.emit(if (added > 0) "Imported $added document(s)" else "No documents were imported")
+        }
+    }
+
+    fun importAndOpen(uri: Uri) {
+        viewModelScope.launch {
+            val result = importer.import(uri)
+            if (result != null) {
+                _events.emit(if (result.duplicate) "Opened existing copy" else "Imported PDF")
+                _imported.emit(result)
+            } else {
+                _events.emit("Could not open PDF")
+            }
         }
     }
 

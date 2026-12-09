@@ -21,13 +21,24 @@ class PaperImporter @Inject constructor(
         val safeName = displayName.replace(Regex("[^\\p{L}\\p{N}._ -]"), "_").take(120)
         val dir = File(context.filesDir, "imports").apply { mkdirs() }
         val target = File(dir, "${System.currentTimeMillis()}-$safeName")
-        context.contentResolver.openInputStream(uri)?.use { input ->
+        openInput(uri)?.use { input ->
             target.outputStream().use { output -> input.copyTo(output) }
         } ?: return@withContext null
-        scanner.forceAdd(target)
+        scanner.forceAdd(target, requireStorageAccess = false)
+    }
+
+    private fun openInput(uri: Uri): java.io.InputStream? {
+        return if (uri.scheme.equals("file", ignoreCase = true)) {
+            uri.path?.let { path -> runCatching { File(path).inputStream() }.getOrNull() }
+        } else {
+            context.contentResolver.openInputStream(uri)
+        }
     }
 
     private fun queryName(uri: Uri): String? {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            return uri.path?.let { File(it).name }
+        }
         return context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(0) else null

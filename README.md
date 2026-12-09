@@ -8,7 +8,8 @@ tabs between launches.
 
 **Status:** library, discovery, metadata enrichment, duplicate handling, viewer,
 tabs, immersive reader controls, PDF links, reference pop-ups, in-text
-citation links, text selection and yellow PDF highlighting are implemented.
+citation links, text selection, yellow PDF highlighting, highlight removal and
+external PDF opening are implemented.
 
 ![Library](docs/screenshots/library.png)
 ![Reader](docs/screenshots/reader.png)
@@ -58,13 +59,18 @@ citation links, text selection and yellow PDF highlighting are implemented.
   magnifier above the finger shows the text and selection underneath it. The
   page stays fixed during a selection drag. Highlights are yellow PDF
   annotations written into the original file, so they survive restarts and
-  appear in other PDF readers. Tapping outside the selection cancels it.
-  Selection is currently single-page.
+  appear in other PDF readers. Tap a yellow highlight to remove it after a
+  confirmation. Tapping outside the selection cancels it. Selection is
+  currently single-page.
+- **External PDF opening**: Papyrus registers for `application/pdf` VIEW
+  intents. Opening a PDF from Files, Downloads, Telegram or another app imports
+  a private copy and opens it in a new tab. Android's chooser can make Papyrus
+  the default PDF app; apps cannot force that selection.
 - **Reader controls** start hidden, are revealed by tapping the center, and hide
   again on scroll. The zoom buttons preserve the content at the viewport
   center, and foldable viewport changes keep that same content in view instead
   of snapping the page back to its own center. Tab strip and bottom controls
-  are fully opaque.
+  are fully opaque. The screen stays awake while a document is open.
 - **Logging** for USB debugging: `adb logcat -s PapyrusDiscovery:D PapyrusMetadata:D PapyrusLinks:D PapyrusReferences:D PapyrusCitations:D PapyrusZoom:D PapyrusSelection:D PapyrusHighlights:D`.
 
 ## Requirements
@@ -194,8 +200,11 @@ app/src/main/java/io/github/raccoon00/papyrus/
 ## Known limitations / next milestone
 
 - Text selection is single-page and does not auto-scroll while dragging past
-  the viewport. Highlighting has no undo or delete UI yet, and scanned PDFs
-  without a text layer cannot be selected until OCR produces one.
+  the viewport. Highlight removal has no undo yet, and scanned PDFs without a
+  text layer cannot be selected until OCR produces one.
+- PDFs opened from other apps are copied into Papyrus storage; the original
+  file is not edited. Duplicate copies may accumulate if the same external file
+  is opened repeatedly.
 - Optional online enrichment of reference entries; the current version parses
   references from the PDF itself.
 - Automatic move/rename into a managed paper directory and zip/share.

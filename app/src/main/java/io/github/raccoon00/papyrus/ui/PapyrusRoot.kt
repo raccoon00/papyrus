@@ -1,6 +1,7 @@
 package io.github.raccoon00.papyrus.ui
 
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -46,6 +47,8 @@ private enum class LibraryDestination { Library, Settings, Report }
 
 @Composable
 fun PapyrusRoot(
+    externalPdfUri: Uri? = null,
+    onExternalPdfHandled: () -> Unit = {},
     mainViewModel: MainViewModel = hiltViewModel(),
     libraryViewModel: LibraryViewModel = hiltViewModel(),
     readerViewModel: ReaderViewModel = hiltViewModel(),
@@ -77,6 +80,18 @@ fun PapyrusRoot(
 
     LaunchedEffect(Unit) {
         libraryViewModel.events.collect { snackbarHostState.showSnackbar(it) }
+    }
+
+    LaunchedEffect(Unit) {
+        libraryViewModel.imported.collect { result ->
+            mainViewModel.openCopy(result.paperId, result.copyId)
+        }
+    }
+
+    LaunchedEffect(externalPdfUri) {
+        val uri = externalPdfUri ?: return@LaunchedEffect
+        onExternalPdfHandled()
+        libraryViewModel.importAndOpen(uri)
     }
 
     LaunchedEffect(Unit) {

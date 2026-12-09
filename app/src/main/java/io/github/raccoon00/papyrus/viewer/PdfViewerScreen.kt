@@ -84,6 +84,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
@@ -95,6 +96,7 @@ import io.github.raccoon00.papyrus.core.db.PaperReferenceEntity
 import io.github.raccoon00.papyrus.core.db.ReferenceRects
 import io.github.raccoon00.papyrus.data.LocalReferenceMatch
 import io.github.raccoon00.papyrus.pdf.PdfChar
+import io.github.raccoon00.papyrus.pdf.PdfHighlight
 import io.github.raccoon00.papyrus.pdf.PdfNormalizedRect
 import io.github.raccoon00.papyrus.pdf.PdfPageLink
 import java.util.Locale
@@ -286,11 +288,18 @@ private fun PdfReaderContent(
     onOpenLocalPaper: (Long, Long) -> Unit,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val clipboard = LocalClipboardManager.current
+    DisposableEffect(state.copyId) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
     var selectedReference by remember { mutableStateOf<PaperReferenceEntity?>(null) }
     var selectedCitationGroup by remember { mutableStateOf<CitationGroup?>(null) }
     val selectionState = remember { PdfSelectionState() }
     var highlightSaving by remember { mutableStateOf(false) }
+    var highlightToRemove by remember { mutableStateOf<PdfHighlight?>(null) }
+    var removingHighlight by remember { mutableStateOf(false) }
     val annotationRevision by viewModel.annotationRevision.collectAsStateWithLifecycle()
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = state.initialPage,
@@ -856,6 +865,7 @@ private fun PdfReaderContent(
                             onOpenUri = ::openUri,
                             onReferenceClick = { selectedReference = it },
                             onCitationClick = { selectedCitationGroup = it },
+                            onHighlightClick = { highlightToRemove = it },
                         )
                     }
                 }
@@ -1045,6 +1055,68 @@ private fun PdfReaderContent(
             onOpenUrl = ::openUri,
         )
     }
+
+    highlightToRemove?.let { highlight ->
+        AlertDialog(
+            onDismissRequest = {
+                if (!removingHighlight) highlightToRemove = null
+            },
+            title = { Text("Highlight") },
+            text = {
+                Column {
+                    highlight.contents?.let { contents ->
+                        Text(
+                            contents,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier
+                                .heightIn(max = 180.dp)
+                                .verticalScroll(rememberScrollState()),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                    }
+                    Text(
+                        "Remove this highlight from the PDF?",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !removingHighlight,
+                    onClick = {
+                        removingHighlight = true
+                        scope.launch {
+                            val removed = viewModel.removeHighlight(
+                                highlight.pageIndex,
+                                highlight.annotationIndex,
+                            )
+                            removingHighlight = false
+                            if (removed) {
+                                highlightToRemove = null
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "Could not remove highlight",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    },
+                ) {
+                    Text(if (removingHighlight) "Removing…" else "Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !removingHighlight,
+                    onClick = { highlightToRemove = null },
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1062,12 +1134,14 @@ private fun PdfPage(
     onOpenUri: (String) -> Unit,
     onReferenceClick: (PaperReferenceEntity) -> Unit,
     onCitationClick: (CitationGroup) -> Unit,
+    onHighlightClick: (PdfHighlight) -> Unit,
 ) {
     var bitmap by remember(index, renderWidthPx, annotationRevision) {
         mutableStateOf<ImageBitmap?>(null)
     }
     var links by remember(index) { mutableStateOf<List<PdfPageLink>>(emptyList()) }
     var citationGroups by remember(index) { mutableStateOf<List<CitationGroup>>(emptyList()) }
+    var highlights by remember(index) { mutableStateOf<List<PdfHighlight>>(emptyList()) }
     var chars by remember(index) { mutableStateOf<List<PdfChar>>(emptyList()) }
     var anchorWord by remember(index) { mutableStateOf<IntRange?>(null) }
     var selectionFinger by remember(index) { mutableStateOf<Offset?>(null) }
@@ -1093,6 +1167,9 @@ private fun PdfPage(
     }
     LaunchedEffect(index) {
         chars = viewModel.pageChars(index)
+    }
+    LaunchedEffect(index, annotationRevision) {
+        highlights = viewModel.pageHighlights(index)
     }
     LaunchedEffect(index) {
         links = viewModel.pageLinks(index)
@@ -1176,6 +1253,22 @@ private fun PdfPage(
                     .align(Alignment.Center),
                 strokeWidth = 2.dp,
             )
+        }
+
+        highlights.forEach { highlight ->
+            highlight.rects.forEach { rect ->
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .offset(x = displayWidth * rect.x0, y = height * rect.y0)
+                        .size(
+                            width = (displayWidth * (rect.x1 - rect.x0)).coerceAtLeast(1.dp),
+                            height = (height * (rect.y1 - rect.y0)).coerceAtLeast(1.dp),
+                        )
+                        .semantics { contentDescription = "Highlight" }
+                        .clickable { onHighlightClick(highlight) },
+                )
+            }
         }
 
         links.forEach { link ->

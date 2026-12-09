@@ -11,6 +11,7 @@ import io.github.raccoon00.papyrus.data.LocalReferenceMatch
 import io.github.raccoon00.papyrus.data.PaperRepository
 import io.github.raccoon00.papyrus.discovery.ReferenceExtractor
 import io.github.raccoon00.papyrus.pdf.PdfChar
+import io.github.raccoon00.papyrus.pdf.PdfHighlight
 import io.github.raccoon00.papyrus.pdf.PdfNormalizedRect
 import io.github.raccoon00.papyrus.pdf.PdfPageLink
 import io.github.raccoon00.papyrus.pdf.MuPdfDocument
@@ -67,6 +68,7 @@ class ReaderViewModel @Inject constructor(
     private val pageLinkCache = mutableMapOf<Int, List<PdfPageLink>>()
     private val citationCache = mutableMapOf<String, List<CitationGroup>>()
     private val pageCharCache = mutableMapOf<Int, List<PdfChar>>()
+    private val pageHighlightCache = mutableMapOf<Int, List<PdfHighlight>>()
     private val cache = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
@@ -220,6 +222,17 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
+    suspend fun pageHighlights(index: Int): List<PdfHighlight> {
+        pageHighlightCache[index]?.let { return it }
+        val doc = document ?: return emptyList()
+        return withContext(Dispatchers.IO) {
+            runCatching { doc.pageHighlights(index) }.getOrDefault(emptyList())
+        }.also {
+            pageHighlightCache[index] = it
+            Log.d("PapyrusHighlights", "page=$index highlights=${it.size}")
+        }
+    }
+
     suspend fun saveHighlight(
         pageIndex: Int,
         rects: List<PdfNormalizedRect>,
@@ -231,6 +244,7 @@ class ReaderViewModel @Inject constructor(
         }
         if (saved) {
             cache.evictAll()
+            pageHighlightCache.clear()
             _annotationRevision.value++
             Log.d(
                 "PapyrusHighlights",
@@ -238,6 +252,24 @@ class ReaderViewModel @Inject constructor(
             )
         }
         return saved
+    }
+
+    suspend fun removeHighlight(pageIndex: Int, annotationIndex: Int): Boolean {
+        val doc = document ?: return false
+        val removed = withContext(Dispatchers.IO) {
+            runCatching { doc.removeHighlight(pageIndex, annotationIndex) }
+                .getOrDefault(false)
+        }
+        if (removed) {
+            cache.evictAll()
+            pageHighlightCache.clear()
+            _annotationRevision.value++
+            Log.d(
+                "PapyrusHighlights",
+                "page=$pageIndex removed annotation=$annotationIndex",
+            )
+        }
+        return removed
     }
 
     suspend fun findLocalMatch(
@@ -281,6 +313,7 @@ class ReaderViewModel @Inject constructor(
         pageLinkCache.clear()
         citationCache.clear()
         pageCharCache.clear()
+        pageHighlightCache.clear()
         _references.value = emptyList()
     }
 

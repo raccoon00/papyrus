@@ -235,6 +235,87 @@ class MuPdfDocument private constructor(
         }
     }
 
+    fun pageHighlights(index: Int): List<PdfHighlight> = synchronized(lock) {
+        checkOpen()
+        val pdf = document as? PDFDocument ?: return emptyList()
+        val page = pdf.loadPage(index) as? PDFPage ?: return emptyList()
+        try {
+            val bounds = page.getBounds()
+            val width = (bounds.x1 - bounds.x0).coerceAtLeast(1f)
+            val height = (bounds.y1 - bounds.y0).coerceAtLeast(1f)
+            val annotations = page.getAnnotations()
+            val highlights = annotations.filter {
+                runCatching { it.getType() == PDFAnnotation.TYPE_HIGHLIGHT }.getOrDefault(false)
+            }
+            val result = highlights.mapIndexedNotNull { highlightIndex, annotation ->
+                val quads = runCatching { annotation.getQuadPoints() }.getOrDefault(emptyArray())
+                val rects = quads.mapNotNull { quad ->
+                    normalize(quad.toRect(), bounds, width, height)
+                }.ifEmpty {
+                    listOfNotNull(
+                        normalize(
+                            runCatching { annotation.getRect() }.getOrNull(),
+                            bounds,
+                            width,
+                            height,
+                        ),
+                    )
+                }
+                if (rects.isEmpty()) {
+                    null
+                } else {
+                    PdfHighlight(
+                        pageIndex = index,
+                        annotationIndex = highlightIndex,
+                        contents = runCatching { annotation.getContents() }.getOrNull()
+                            ?.takeIf { it.isNotBlank() },
+                        rects = rects,
+                    )
+                }
+            }
+            annotations.forEach { it.destroy() }
+            result
+        } finally {
+            page.destroy()
+        }
+    }
+
+    fun removeHighlight(index: Int, annotationIndex: Int): Boolean = synchronized(lock) {
+        checkOpen()
+        val pdf = document as? PDFDocument ?: return false
+        val page = pdf.loadPage(index) as? PDFPage ?: return false
+        try {
+            val annotations = page.getAnnotations()
+            val highlights = annotations.filter {
+                runCatching { it.getType() == PDFAnnotation.TYPE_HIGHLIGHT }.getOrDefault(false)
+            }
+            val target = highlights.getOrNull(annotationIndex) ?: return false
+            page.deleteAnnotation(target)
+            page.update()
+            pdf.save(path, "incremental")
+            highlights.forEach { if (it !== target) it.destroy() }
+            !pdf.hasUnsavedChanges()
+        } finally {
+            page.destroy()
+        }
+    }
+
+    private fun normalize(
+        rect: Rect?,
+        bounds: Rect,
+        width: Float,
+        height: Float,
+    ): PdfNormalizedRect? {
+        if (rect == null || !rect.isValid() || rect.isInfinite()) return null
+        val normalized = PdfNormalizedRect(
+            x0 = ((rect.x0 - bounds.x0) / width).coerceIn(0f, 1f),
+            y0 = ((rect.y0 - bounds.y0) / height).coerceIn(0f, 1f),
+            x1 = ((rect.x1 - bounds.x0) / width).coerceIn(0f, 1f),
+            y1 = ((rect.y1 - bounds.y0) / height).coerceIn(0f, 1f),
+        )
+        return normalized.takeIf { it.x1 > it.x0 && it.y1 > it.y0 }
+    }
+
     override fun close() {
         synchronized(lock) {
             if (closed) return

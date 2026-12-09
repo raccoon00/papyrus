@@ -77,4 +77,11 @@ data class PdfChar(
     val isWhitespace: Boolean,
 )
 
+data class PdfHighlight(
+    val pageIndex: Int,
+    val annotationIndex: Int,
+    val contents: String?,
+    val rects: List<PdfNormalizedRect>,
+)
+
 class PdfAnalysisException(message: String, cause: Throwable? = null) : Exception(message, cause)
