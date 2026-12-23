@@ -242,7 +242,7 @@ fun LibraryScreen(
                     state = libraryListState,
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 88.dp),
                 ) {
                     items(state.papers, key = { it.paper.id }) { paper ->
                         LibraryCard(

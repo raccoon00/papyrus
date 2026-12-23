@@ -4,6 +4,7 @@ data class WebTab(
     val id: Long,
     val url: String,
     val title: String = "",
+    val pinned: Boolean = false,
 ) {
     val displayTitle: String
         get() {

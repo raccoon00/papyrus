@@ -136,7 +136,8 @@ interface TabDao {
     @Query(
         """
         SELECT t.copyId AS copyId, t.paperId AS paperId, t.position AS position,
-               p.title AS title, c.displayName AS copyName, c.available AS available
+               p.title AS title, c.displayName AS copyName, c.available AS available,
+               t.pinned AS pinned
         FROM open_tabs t
         JOIN paper_copies c ON c.id = t.copyId
         JOIN papers p ON p.id = t.paperId
@@ -156,6 +157,12 @@ interface TabDao {
 
     @Query("DELETE FROM open_tabs WHERE copyId = :copyId")
     suspend fun delete(copyId: Long)
+
+    @Query("UPDATE open_tabs SET pinned = :pinned WHERE copyId = :copyId")
+    suspend fun setPinned(copyId: Long, pinned: Boolean)
+
+    @Query("DELETE FROM open_tabs WHERE pinned = 0")
+    suspend fun deleteUnpinned(): Int
 
     @Query("DELETE FROM open_tabs")
     suspend fun clear()

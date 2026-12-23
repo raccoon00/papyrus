@@ -20,8 +20,6 @@ import io.github.raccoon00.papyrus.pdf.PdfNormalizedRect
 import io.github.raccoon00.papyrus.pdf.PdfPageLink
 import io.github.raccoon00.papyrus.pdf.MuPdfDocument
 import java.io.File
-import java.text.Normalizer
-import java.util.Locale
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -188,40 +186,27 @@ class ReaderViewModel @Inject constructor(
                 }.getOrNull()
                 val groups = ArrayList<CitationGroup>()
 
-                val knownNumbers = references.mapNotNull { it.citationNumber }.toSet()
-                if (knownNumbers.isNotEmpty()) {
-                    val markerRegex = Regex("""\[([0-9][0-9,\s\-–]*)]""")
-                    markerRegex.findAll(text).forEach { match ->
-                        val numbers = Regex("""\d+""")
-                            .findAll(match.groupValues[1])
-                            .mapNotNull { it.value.toIntOrNull() }
-                            .filter { it in knownNumbers }
-                            .distinct()
-                            .toList()
-                        if (numbers.isEmpty()) return@forEach
-                        val resolved = numbers.mapNotNull { number ->
-                            references.firstOrNull { it.citationNumber == number }
-                        }.distinctBy { it.id }
-                        if (resolved.isEmpty()) return@forEach
-                        val rects = citationRects(doc, pageIndex, match.value, charMatcher)
-                        if (rects.isNotEmpty()) {
-                            groups += CitationGroup(
-                                label = match.value.replace(Regex("""\s+"""), " ").trim(),
-                                references = resolved,
-                                rects = rects,
-                            )
-                        }
+                CitationMatcher.findNumericCitations(text, references).forEach { match ->
+                    val rects = citationRects(doc, pageIndex, match.marker, charMatcher)
+                    if (rects.isNotEmpty()) {
+                        groups += CitationGroup(
+                            label = match.label,
+                            references = match.references,
+                            rects = rects,
+                        )
                     }
                 }
 
-                authorYearCitationGroups(
-                    doc,
-                    pageIndex,
-                    text,
-                    references,
-                    groups,
-                    charMatcher,
-                )
+                CitationMatcher.findAuthorYearCitations(text, references).forEach { match ->
+                    val rects = citationRects(doc, pageIndex, match.marker, charMatcher)
+                    if (rects.isNotEmpty()) {
+                        groups += CitationGroup(
+                            label = match.label,
+                            references = match.references,
+                            rects = rects,
+                        )
+                    }
+                }
                 groups.distinctBy { group ->
                     group.label to group.rects.firstOrNull()
                 }
@@ -255,194 +240,6 @@ class ReaderViewModel @Inject constructor(
         if (fromSearch.isNotEmpty()) return fromSearch
         return charMatcher?.rects(marker).orEmpty()
     }
-
-    private fun authorYearCitationGroups(
-        doc: MuPdfDocument,
-        pageIndex: Int,
-        text: String,
-        references: List<PaperReferenceEntity>,
-        groups: MutableList<CitationGroup>,
-        charMatcher: CitationTextMatcher?,
-    ) {
-        val index = references.map { reference ->
-            val rawNormalized = normalizeCitation(reference.rawText)
-            val year = reference.year
-                ?: Regex("""\b(19|20)\d{2}\b""").find(reference.rawText)?.value?.toIntOrNull()
-            val firstSurname = Regex("""^\s*(?:\[\d+]|\d+\.\s*)?([^,]{2,80}),""")
-                .find(reference.rawText)?.groupValues?.getOrNull(1)
-                ?.let(::normalizeCitation)
-            ReferenceYearKey(reference, rawNormalized, year, firstSurname)
-        }
-
-        val parenthetical = Regex("""\(([^()]{2,240})\)""")
-        parenthetical.findAll(text).forEach { match ->
-            val content = match.groupValues[1]
-            val parts = content.split(';')
-            val matched = LinkedHashSet<PaperReferenceEntity>()
-            val partRects = LinkedHashSet<PdfNormalizedRect>()
-            var label: String? = null
-            parts.forEach { part ->
-                val yearMatch = Regex("""\b(19|20)\d{2}[a-z]?\b""").find(part) ?: return@forEach
-                val yearText = yearMatch.value
-                val year = yearText.take(4).toIntOrNull() ?: return@forEach
-                val authorText = part.substring(0, yearMatch.range.first)
-                    .replace(Regex("""^\s*(see|e\.g\.|cf\.|also)\s+""", RegexOption.IGNORE_CASE), "")
-                val tokens = citationAuthorTokens(authorText)
-                if (tokens.isEmpty()) return@forEach
-                val resolved = matchReferences(index, tokens, year, yearText)
-                if (resolved.isNotEmpty()) {
-                    matched += resolved
-                    label = label ?: part.trim().ifEmpty { match.value }
-                    partRects += citationRects(doc, pageIndex, part.trim(), charMatcher)
-                }
-            }
-            if (matched.isNotEmpty()) {
-                val rects = citationRects(doc, pageIndex, match.value, charMatcher)
-                    .ifEmpty { partRects.toList() }
-                if (rects.isNotEmpty()) {
-                    groups += CitationGroup(
-                        label = (label ?: match.value).replace(Regex("""\s+"""), " ").trim(),
-                        references = matched.toList(),
-                        rects = rects,
-                    )
-                }
-            }
-        }
-
-        val narrative = Regex(
-            """(?<![(\w])([A-Z][\p{L}'’\-]{1,}(?:\s+(?:et al\.|and|&)\s+[A-Z][\p{L}'’\-]{1,})?)\s*\(((?:19|20)\d{2}[a-z]?)\)""",
-        )
-        narrative.findAll(text).forEach { match ->
-            val authorText = match.groupValues[1]
-            val yearText = match.groupValues[2]
-            val year = yearText.take(4).toIntOrNull() ?: return@forEach
-            val tokens = citationAuthorTokens(authorText)
-            if (tokens.isEmpty()) return@forEach
-            val resolved = matchReferences(index, tokens, year, yearText)
-            if (resolved.isEmpty()) return@forEach
-            val rects = citationRects(doc, pageIndex, match.value, charMatcher)
-            if (rects.isNotEmpty()) {
-                groups += CitationGroup(
-                    label = match.value.replace(Regex("""\s+"""), " ").trim(),
-                    references = resolved,
-                    rects = rects,
-                )
-            }
-        }
-    }
-
-    private fun matchReferences(
-        index: List<ReferenceYearKey>,
-        tokens: List<String>,
-        year: Int,
-        yearText: String,
-    ): List<PaperReferenceEntity> {
-        val candidates = index.filter { key ->
-            val referenceYear = key.year
-            referenceYear == year || (referenceYear == null && key.normalizedText.contains(yearText))
-        }
-        val exact = candidates.filter { key ->
-            tokens.all { token -> key.normalizedText.contains(token) } &&
-                tokens.any { token -> key.firstSurname == token || key.normalizedText.take(220).contains(token) }
-        }
-        val pool = exact.ifEmpty {
-            val first = tokens.first()
-            candidates.filter { key ->
-                key.firstSurname == first || key.normalizedText.take(220).contains(first)
-            }
-        }
-        return pool.map { it.reference }.distinctBy { it.id }
-    }
-
-    private fun citationAuthorTokens(authorText: String): List<String> {
-        val ignored = setOf(
-            "et", "al", "and", "the", "in", "of", "for", "on", "see", "cf",
-            "figure", "fig", "table", "section", "eq", "also", "a", "an",
-        )
-        return Regex("""\b[A-Z][\p{L}'’\-]{1,}\b""")
-            .findAll(authorText)
-            .map { normalizeCitation(it.value) }
-            .filter { it.length >= 2 && it !in ignored }
-            .distinct()
-            .toList()
-    }
-
-    private fun normalizeCitation(value: String): String =
-        Normalizer.normalize(value, Normalizer.Form.NFD)
-            .replace(Regex("""\p{M}+"""), "")
-            .lowercase(Locale.ROOT)
-
-    private class CitationTextMatcher(
-        private val chars: List<PdfChar>,
-    ) {
-        private val normalized = StringBuilder()
-        private val owners = ArrayList<Int>()
-
-        init {
-            var lastLine = Int.MIN_VALUE
-            chars.forEachIndexed { index, char ->
-                if (lastLine != Int.MIN_VALUE && char.lineIndex != lastLine) {
-                    appendSpace(index)
-                }
-                lastLine = char.lineIndex
-                val text = normalize(char.text)
-                text.forEach { value ->
-                    if (value.isWhitespace()) {
-                        appendSpace(index)
-                    } else {
-                        normalized.append(value)
-                        owners += index
-                    }
-                }
-            }
-        }
-
-        fun rects(query: String): List<PdfNormalizedRect> {
-            val needle = normalize(query).replace(Regex("""\s+"""), " ").trim()
-            if (needle.isEmpty() || chars.isEmpty()) return emptyList()
-            val haystack = normalized.toString()
-            var from = 0
-            while (true) {
-                val start = haystack.indexOf(needle, from)
-                if (start < 0) break
-                val end = start + needle.length - 1
-                if (end < owners.size) {
-                    val selected = owners.subList(start, end + 1)
-                        .mapNotNull { chars.getOrNull(it) }
-                        .distinctBy { it.charIndex }
-                    val rects = selected.groupBy { it.lineIndex }.values.mapNotNull { line ->
-                        val x0 = line.minOf { it.rect.x0 }
-                        val y0 = line.minOf { it.rect.y0 }
-                        val x1 = line.maxOf { it.rect.x1 }
-                        val y1 = line.maxOf { it.rect.y1 }
-                        if (x1 <= x0 || y1 <= y0) null else PdfNormalizedRect(x0, y0, x1, y1)
-                    }
-                    if (rects.isNotEmpty()) return rects
-                }
-                from = start + 1
-            }
-            return emptyList()
-        }
-
-        private fun appendSpace(owner: Int) {
-            if (normalized.isNotEmpty() && normalized.last() != ' ') {
-                normalized.append(' ')
-                owners += owner.coerceIn(chars.indices)
-            }
-        }
-
-        private fun normalize(value: String): String =
-            Normalizer.normalize(value, Normalizer.Form.NFD)
-                .replace(Regex("""\p{M}+"""), "")
-                .lowercase(Locale.ROOT)
-    }
-
-    private data class ReferenceYearKey(
-        val reference: PaperReferenceEntity,
-        val normalizedText: String,
-        val year: Int?,
-        val firstSurname: String?,
-    )
 
     suspend fun pageChars(index: Int): List<PdfChar> {
         pageCharCache[index]?.let { return it }

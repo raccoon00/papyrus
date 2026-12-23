@@ -16,7 +16,7 @@ import androidx.room.TypeConverters
         CopyViewStateEntity::class,
         PaperReferenceEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -30,6 +30,15 @@ abstract class PapyrusDatabase : RoomDatabase() {
     abstract fun referenceDao(): ReferenceDao
 
     companion object {
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE open_tabs ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+                // Reference extraction now supports ACL-style author-year
+                // entries; wipe derived rows so they are rebuilt on next open.
+                db.execSQL("DELETE FROM paper_references")
+            }
+        }
+
         val MIGRATION_5_6 = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // Reference extraction now preserves hanging-indent entries;

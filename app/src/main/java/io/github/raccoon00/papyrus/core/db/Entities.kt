@@ -1,5 +1,6 @@
 package io.github.raccoon00.papyrus.core.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
@@ -135,6 +136,7 @@ data class OpenTabEntity(
     val paperId: Long,
     val position: Int,
     val openedAt: Long,
+    @ColumnInfo(defaultValue = "0") val pinned: Boolean = false,
 )
 
 data class TabRow(
@@ -144,6 +146,7 @@ data class TabRow(
     val title: String,
     val copyName: String,
     val available: Boolean,
+    val pinned: Boolean = false,
 )
 
 @Entity(tableName = "copy_view_states")

@@ -432,6 +432,14 @@ class PaperRepository @Inject constructor(
         tabDao.delete(copyId)
     }
 
+    suspend fun setTabPinned(copyId: Long, pinned: Boolean) {
+        tabDao.setPinned(copyId, pinned)
+    }
+
+    suspend fun closeUnpinnedTabs() {
+        tabDao.deleteUnpinned()
+    }
+
     suspend fun deleteCopyFromPaper(paperId: Long, copyId: Long) {
         val copies = copyDao.getForPaper(paperId)
         val paper = paperDao.getPaperEntity(paperId) ?: return

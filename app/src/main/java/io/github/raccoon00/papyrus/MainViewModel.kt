@@ -7,6 +7,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import io.github.raccoon00.papyrus.core.db.TabRow
 import io.github.raccoon00.papyrus.core.util.ReferenceUrl
 import io.github.raccoon00.papyrus.data.PaperRepository
+import io.github.raccoon00.papyrus.feedback.FeedbackPaper
 import io.github.raccoon00.papyrus.tabs.WebTab
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -88,6 +89,36 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch { repository.closeTab(copyId) }
     }
 
+    fun togglePinTab(copyId: Long) {
+        val tab = state.value.tabs.firstOrNull { it.copyId == copyId } ?: return
+        viewModelScope.launch { repository.setTabPinned(copyId, !tab.pinned) }
+    }
+
+    fun togglePinWebTab(id: Long) {
+        val tabs = webTabs.value
+        val index = tabs.indexOfFirst { it.id == id }
+        if (index < 0) return
+        webTabs.value = tabs.toMutableList().also {
+            it[index] = tabs[index].copy(pinned = !tabs[index].pinned)
+        }
+    }
+
+    fun closeAllTabs() {
+        val current = state.value
+        val closedWeb = current.webTabs.filterNot { it.pinned }
+        val active = activeTab.value
+        val activePaperCloses = active is ActiveTab.Paper &&
+            current.tabs.none { it.copyId == active.copyId && it.pinned }
+        val activeWebCloses = active is ActiveTab.Web &&
+            current.webTabs.none { it.id == active.id && it.pinned }
+        if (activePaperCloses || activeWebCloses) {
+            activeTab.value = ActiveTab.Library
+        }
+        closedWeb.forEach { savedWebStates.remove(it.id) }
+        webTabs.value = current.webTabs.filter { it.pinned }
+        viewModelScope.launch { repository.closeUnpinnedTabs() }
+    }
+
     fun openWebTab(url: String) {
         val normalized = ReferenceUrl.normalize(url) ?: return
         val tab = WebTab(id = nextWebTabId++, url = normalized)
@@ -127,6 +158,18 @@ class MainViewModel @Inject constructor(
         val index = tabs.indexOfFirst { it.id == id }
         if (index < 0 || title.isBlank() || tabs[index].title == title) return
         webTabs.value = tabs.toMutableList().also { it[index] = tabs[index].copy(title = title) }
+    }
+
+    suspend fun feedbackPaper(copyId: Long?): FeedbackPaper? {
+        if (copyId == null) return null
+        val (paper, copy) = repository.getPaperForCopy(copyId) ?: return null
+        return FeedbackPaper(
+            title = paper.title,
+            authors = paper.authors,
+            doi = paper.doi,
+            arxivId = paper.arxivId,
+            fileName = copy.displayName,
+        )
     }
 
     fun savedWebState(id: Long): Bundle? = savedWebStates[id]

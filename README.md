@@ -44,10 +44,16 @@ highlight removal and external PDF opening are implemented.
   again when scrolling. The controls include a page slider for quick
   navigation. Folding or resizing keeps the content at the viewport center
   instead of snapping the page to its own center.
-- **Tabs** with a pinned library tab. Paper tabs are restored after a restart,
-  but the app always starts on the library tab. Browser tabs are session-only.
-- **In-app browser tabs** for web links. Browser tabs sit in the same tab strip
-  as papers and keep their own history while switching tabs. Each tab has back,
+- **Tabs** in a vertical rail on the left side of the screen (including the
+  reader overlay). Tabs can be closed by swiping left, pinned/unpinned by
+  swiping right, and closed in bulk with **Close all** (pinned tabs stay open
+  and have a pin indicator without changing their position). The library tab is always pinned at the top.
+  Paper tabs and their pinned state are restored after a restart, but the app
+  always starts on the library tab. Browser tabs and their pinned state are
+  session-only.
+- **In-app browser tabs** for web links. Browser tabs sit in the same vertical
+  tab rail as papers and keep their own history while switching tabs. Each tab
+  has back,
   forward, reload/stop, a URL bar, an error state and an open-in-system-browser
   fallback. HTTP as well as HTTPS links are supported; non-web schemes such as
   `mailto:` are handed to the system.
@@ -56,8 +62,9 @@ highlight removal and external PDF opening are implemented.
   PDF links scroll within the document. Reference sections are extracted from
   the PDF and turned into tappable entries. In-text numeric citations like `[5]`
   and author-year citations like `(McGrath et al., 2021)` are clickable and open
-  the matching reference or an ambiguity chooser. Narrative author-year
-  citations such as `McGrath et al. (2021)` are supported too. A reference
+  the matching reference or an ambiguity chooser. Repeated-year citations such
+  as `(Kirby et al., 2008, 2014)`, suffix shorthand such as `2024b,a`, and
+  narrative citations such as `McGrath et al. (2021)` are supported too. A reference
   pop-up shows the raw citation, offers a local-paper match when available, and
   automatically searches for an open-access copy when no local copy exists.
   When an open-access PDF is found, the dialog offers **Download and open**;
@@ -83,6 +90,12 @@ highlight removal and external PDF opening are implemented.
   center, and foldable viewport changes keep that same content in view instead
   of snapping the page back to its own center. Tab strip and bottom controls
   are fully opaque. The screen stays awake while a document is open.
+- **Feedback**: a circular `!` button sits in the bottom-right of the library
+  and reader controls. Tapping it opens a blurred modal with a message field;
+  submitting opens a prefilled GitHub issue with the message, metadata of the
+  currently open paper (title, authors, DOI/arXiv, filename), and app/device
+  info when available. Reader feedback hides together with the other reader
+  controls.
 - **Logging** for USB debugging: `adb logcat -s PapyrusDiscovery:D PapyrusMetadata:D PapyrusLinks:D PapyrusReferences:D PapyrusCitations:D PapyrusReferenceSearch:D PapyrusBrowser:D PapyrusThumbs:D PapyrusZoom:D PapyrusSelection:D PapyrusHighlights:D`.
 
 ## Requirements
@@ -233,9 +246,10 @@ app/src/main/java/io/github/raccoon00/papyrus/
 - Figure previews use the first significant raster or vector figure; some
   unusual layouts may fall back to the first page. Existing thumbnails refresh
   once after upgrade.
-- Reference cache version 6 is wiped once on upgrade so cached references are
-  re-extracted with hanging-indent author-year entries and fixed citation
-  labels.
+- Reference cache version 7 is wiped once on upgrade (alongside the database
+  migration adding pinned tabs) so cached references are re-extracted with
+  ACL-style author-year entries, same-baseline line fragments, page-spanning
+  entries, and trailing-text citations.
 - Browser tabs and their history are kept for the current process only; they are
   not restored after a full app restart. WebView downloads and PDF links opened
   inside a browser tab are not handled yet; use the open-in-system-browser
